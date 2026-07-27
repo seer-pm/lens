@@ -1,0 +1,70 @@
+{
+  "name": "@seer-pm/lens",
+  "version": "1.1.0",
+  "description": "TypeScript SDK for Seer market swaps (collateral ↔ outcome) via LensQuoter",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/seer-pm/lens.git",
+    "directory": "sdk"
+  },
+  "homepage": "https://github.com/seer-pm/lens/tree/main/sdk#readme",
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./client": {
+      "import": {
+        "types": "./dist/client.d.ts",
+        "default": "./dist/client.js"
+      },
+      "require": {
+        "types": "./dist/client.d.cts",
+        "default": "./dist/client.cjs"
+      }
+    }
+  },
+  "peerDependencies": {
+    "viem": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "viem": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "build": "tsup",
+    "prepublishOnly": "npm run build",
+    "test:integration": "vitest run --config vitest.config.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "devDependencies": {
+    "@swapr/sdk": "github:seer-pm/swapr-sdk#e4db9435d06604748cb51b3682025939e213c0af",
+    "@uniswap/sdk-core": "^7.7.2",
+    "@uniswap/v3-sdk": "^3.19.0",
+    "@uniswap/v4-sdk": "^1.20.0",
+    "ethers": "^5.7.2",
+    "graphql": "^17.0.2",
+    "graphql-tag": "^2.12.7",
+    "tsup": "^8.5.1",
+    "typescript": "^5.0.0",
+    "viem": "^2.0.0",
+    "vitest": "^3.2.4"
+  }
+}

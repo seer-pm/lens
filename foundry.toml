@@ -1,0 +1,31 @@
+[profile.default]
+solc_version = "0.8.33"
+
+optimizer = true
+optimizer_runs = 9_999_999
+
+via_ir = true
+
+remappings = [
+  "@solady=lib/solady/",
+  "@soledge=lib/soledge/",
+  "@forge=lib/forge-std/src/",
+  "solady/=lib/solady/src/",
+  "soledge/=lib/soledge/src/"
+]
+
+[profile.via-ir]
+via_ir = true
+
+[fmt]
+line_length = 100
+
+[rpc_endpoints]
+ethereum = "${ETHEREUM_RPC_URL}"
+op = "${OP_RPC_URL}"
+base = "${BASE_RPC_URL}"
+gnosis = "${GNOSIS_RPC_URL}"
+
+[etherscan]
+op = { key = "${OP_ETHERSCAN_API_KEY}", url = "https://api-optimistic.etherscan.io/api" }
+gnosis = { key = "${GNOSIS_ETHERSCAN_API_KEY}", url = "https://api.gnosisscan.io/api" }
