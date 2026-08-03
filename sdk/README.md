@@ -113,6 +113,25 @@ await walletClient.sendTransaction({
 });
 ```
 
+### Errors
+
+After building calldata, `quote` simulates the swap with a gas cap of **90% of `block.gasLimit`** (using ERC20 allowance/balance state overrides so a prior `approve` is not required).
+
+If the AMM quotes successfully but the swap would exceed that cap — typical of a very thin concentrated-liquidity pool — it throws **`InsufficientLiquidityError`** (`code: "INSUFFICIENT_LIQUIDITY"`). Try a smaller `amount`.
+
+```typescript
+import { Lens, InsufficientLiquidityError } from "@seer-pm/lens/client";
+
+try {
+  const q = await lens.quote({ /* ... */ });
+} catch (e) {
+  if (e instanceof InsufficientLiquidityError) {
+    // Pool too thin for this size — reduce amount and retry
+  }
+  throw e;
+}
+```
+
 ## Supported venues
 
 Venues match Seer’s liquidity per chain: Swapr on Gnosis; Uniswap V3/V4 on Ethereum, Optimism, and Base.
@@ -126,7 +145,7 @@ Venues match Seer’s liquidity per chain: Swapr on Gnosis; Uniswap V3/V4 on Eth
 
 | Import | Contents |
 |---|---|
-| `@seer-pm/lens` | Constants, ABIs, types, `CHAINS`, `ETH`, `GNOSIS_sDAI` |
+| `@seer-pm/lens` | Constants, ABIs, types, `CHAINS`, `ETH`, `GNOSIS_sDAI`, `InsufficientLiquidityError` |
 | `@seer-pm/lens/client` | `Lens` + re-exports (peer: viem ^2) |
 
 ## Contracts

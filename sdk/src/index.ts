@@ -106,6 +106,10 @@ export interface QuoteParams extends BaseQuoteParams {
   intermediate?: string;
 }
 
+// ---- Errors ----
+
+export { InsufficientLiquidityError } from "./errors.js";
+
 // ---- Helpers ----
 
 export function defaultDeadline(): bigint {

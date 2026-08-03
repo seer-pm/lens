@@ -1,6 +1,18 @@
 import { describe, it, expect, vi } from "vitest";
 import type { PublicClient } from "viem";
-import { Lens, GNOSIS_sDAI, ETH, CHAINS } from "./client.js";
+import {
+  Lens,
+  GNOSIS_sDAI,
+  ETH,
+  CHAINS,
+  InsufficientLiquidityError,
+} from "./client.js";
+import {
+  assertSwapExecutable,
+  erc20AllowanceSlot,
+  erc20BalanceSlot,
+  GAS_LIMIT_BPS,
+} from "./gasGuard.js";
 
 const RECIPIENT = "0x1111111111111111111111111111111111111111";
 const TOKEN_A = "0x2222222222222222222222222222222222222222";
@@ -20,11 +32,24 @@ const bestQuote = {
 
 const emptyB = { source: 0, feeBps: 0n, amountIn: 0n, amountOut: 0n };
 
+/** Default gas guard: unlimited + capped calls succeed; estimate under cap. */
+function gasGuardOk() {
+  return {
+    getBlock: async () => ({ gasLimit: 30_000_000n }),
+    call: async () => ({ data: "0x" as const }),
+    estimateGas: async () => 200_000n,
+  };
+}
+
 function mockClient(handlers: {
   viaEth?: () => Promise<unknown>;
   viaToken?: (args: unknown[]) => Promise<unknown>;
   buildBestSwap?: (args: unknown[]) => Promise<unknown>;
+  getBlock?: () => Promise<{ gasLimit: bigint }>;
+  call?: (args: unknown) => Promise<unknown>;
+  estimateGas?: (args: unknown) => Promise<bigint>;
 }): PublicClient {
+  const gas = gasGuardOk();
   return {
     readContract: async ({
       functionName,
@@ -47,6 +72,9 @@ function mockClient(handlers: {
       }
       throw new Error(`unexpected ${functionName}`);
     },
+    getBlock: handlers.getBlock ?? gas.getBlock,
+    call: handlers.call ?? gas.call,
+    estimateGas: handlers.estimateGas ?? gas.estimateGas,
   } as unknown as PublicClient;
 }
 
@@ -385,5 +413,142 @@ describe("quote with intermediate", () => {
     expect(result.isTwoHop).toBe(true);
     expect(result.amountOut).toBe(3n);
     expect(result.data).toBe("0xcalldata");
+  });
+});
+
+describe("InsufficientLiquidityError", () => {
+  it("has stable code and name", () => {
+    const err = new InsufficientLiquidityError();
+    expect(err).toBeInstanceOf(Error);
+    expect(err).toBeInstanceOf(InsufficientLiquidityError);
+    expect(err.name).toBe("InsufficientLiquidityError");
+    expect(err.code).toBe("INSUFFICIENT_LIQUIDITY");
+    expect(err.message).toMatch(/smaller amount/i);
+  });
+});
+
+describe("assertSwapExecutable", () => {
+  const result = {
+    amountIn: 1_000_000n,
+    amountOut: 2_000_000n,
+    target: TARGET,
+    data: CALL_DATA,
+    msgValue: 0n,
+    isTwoHop: false,
+    sourceA: "Uniswap V3",
+    sourceB: null,
+  };
+
+  it("passes when capped call succeeds", async () => {
+    const client = mockClient({});
+    await expect(
+      assertSwapExecutable(client, {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: 1_000_000n,
+        result,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("throws InsufficientLiquidityError when unlimited ok but gas-capped fails", async () => {
+    let calls = 0;
+    const client = mockClient({
+      getBlock: async () => ({ gasLimit: 17_000_000n }),
+      call: async (args: unknown) => {
+        calls++;
+        const gas = (args as { gas?: bigint }).gas;
+        if (gas !== undefined) throw new Error("out of gas");
+        return { data: "0x" };
+      },
+    });
+
+    await expect(
+      assertSwapExecutable(client, {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: 1_000_000n,
+        result,
+      }),
+    ).rejects.toBeInstanceOf(InsufficientLiquidityError);
+    expect(calls).toBe(2);
+  });
+
+  it("throws when estimateGas exceeds 90% of block gas limit", async () => {
+    const gasLimit = 17_000_000n;
+    const client = mockClient({
+      getBlock: async () => ({ gasLimit }),
+      call: async () => ({ data: "0x" }),
+      estimateGas: async () => (gasLimit * GAS_LIMIT_BPS) / 10000n + 1n,
+    });
+
+    await expect(
+      assertSwapExecutable(client, {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: 1_000_000n,
+        result,
+      }),
+    ).rejects.toBeInstanceOf(InsufficientLiquidityError);
+  });
+
+  it("skips (no throw) when unlimited simulation fails", async () => {
+    const client = mockClient({
+      call: async () => {
+        throw new Error("STF");
+      },
+    });
+
+    await expect(
+      assertSwapExecutable(client, {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: 1_000_000n,
+        result,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("OZ allowance slot matches known sDAI layout", () => {
+    // owner 0xd6a2… spender Swapr router — slot 1 mapping (see on-chain SLOAD)
+    const slot = erc20AllowanceSlot(
+      "0xd6a2a456B48836f38ACE550C59c421CA24f1681A",
+      "0xfFB643E73f280B97809A8b41f7232AB401a04ee1",
+    );
+    expect(slot).toBe(
+      "0x33b3adb4a5673f68e82576e64286f524e166ebc668549687138b90c7acdd9543",
+    );
+    const bal = erc20BalanceSlot("0xd6a2a456B48836f38ACE550C59c421CA24f1681A");
+    expect(bal).toBe(
+      "0x347b3de84698c21cd517cbf53bb0cba9073a415c87ebea176822b883a4537d08",
+    );
+  });
+});
+
+describe("quote gas guard integration", () => {
+  it("surfaces InsufficientLiquidityError from quote()", async () => {
+    let calls = 0;
+    const client = mockClient({
+      buildBestSwap: async () => [bestQuote, TARGET, CALL_DATA, 1_990_000n, 0n],
+      getBlock: async () => ({ gasLimit: 17_000_000n }),
+      call: async (args: unknown) => {
+        calls++;
+        if ((args as { gas?: bigint }).gas !== undefined) {
+          throw new Error("OOG");
+        }
+        return { data: "0x" };
+      },
+    });
+
+    const lens = new Lens(client, 10);
+    await expect(
+      lens.quote({
+        tokenIn: TOKEN_A,
+        tokenOut: TOKEN_B,
+        amount: 1_000_000n,
+        recipient: RECIPIENT,
+      }),
+    ).rejects.toMatchObject({ code: "INSUFFICIENT_LIQUIDITY" });
+    expect(calls).toBe(2);
   });
 });

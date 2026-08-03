@@ -11,6 +11,8 @@ import {
   type QuoteParams,
   type QuoteResult,
 } from "./index.js";
+import { assertSwapExecutable } from "./gasGuard.js";
+import { InsufficientLiquidityError } from "./errors.js";
 
 // viem's parseAbi (abitype) doesn't support inline `tuple(...)` syntax,
 // so rewrite the shared quoter ABI strings to use a named struct.
@@ -27,8 +29,10 @@ export {
   ETH, GNOSIS_sDAI, AMM, AMM_NAMES,
   CHAINS,
   LENS_QUOTER_ABI, defaultDeadline,
+  InsufficientLiquidityError,
 } from "./index.js";
 export type { QuoteResult, BaseQuoteParams, QuoteParams, ChainId } from "./index.js";
+export { assertSwapExecutable } from "./gasGuard.js";
 
 const DEFAULT_SLIPPAGE = 50; // 0.5%
 
@@ -159,6 +163,10 @@ export class Lens {
    * - native / WNATIVE ↔ ERC20 → on Gnosis, `ViaToken(sDAI)` directly;
    *   elsewhere `buildBestSwapViaETH`
    * - ERC20 ↔ ERC20 → `buildBestSwap` only (optional V4 hooked candidate)
+   *
+   * After building calldata, simulates the swap with a gas cap of 90% of
+   * `block.gasLimit`. Thin pools that quote but cannot fit in a block throw
+   * {@link InsufficientLiquidityError}.
    */
   async quote(params: QuoteParams): Promise<QuoteResult> {
     const {
@@ -174,56 +182,67 @@ export class Lens {
       slippageBps, deadline, hookPoolFee, hookTickSpacing, hookAddress,
     };
 
+    let result: QuoteResult;
+
     // Caller forced a mid token: skip native/ERC20 cascade.
     if (intermediate) {
-      return mapViaResult(await this.viaToken({ ...routeArgs, mid: intermediate }));
-    }
+      result = mapViaResult(await this.viaToken({ ...routeArgs, mid: intermediate }));
+    } else {
+      const useViaEth = involvesNativeOrWnative(tokenIn, tokenOut, this.wnative);
 
-    const useViaEth = involvesNativeOrWnative(tokenIn, tokenOut, this.wnative);
+      if (useViaEth) {
+        // Gnosis (Seer): outcomes trade vs sDAI — skip ViaETH entirely.
+        if (this.chainId === 100) {
+          result = mapViaResult(await this.viaToken({ ...routeArgs, mid: GNOSIS_sDAI }));
+        } else {
+          // Other chains: single-hop ViaETH (router wrap/unwrap).
+          const value = await this.client.readContract({
+            address: this.lensQuoter,
+            abi: this.quoterAbi,
+            functionName: "buildBestSwapViaETH",
+            args: [
+              recipient as Address, exactOut,
+              tokenIn as Address, tokenOut as Address,
+              amount, BigInt(slippageBps), deadline,
+              hookPoolFee, hookTickSpacing, hookAddress as Address,
+            ],
+          }) as BestSwapResult;
+          result = mapViaResult(value);
+        }
+      } else {
+        // Pure ERC20 ↔ ERC20: direct single-hop only (optional V4 hooked candidate).
+        const [best, target, callData, _amountLimit, msgValue] = await this.client.readContract({
+          address: this.lensQuoter,
+          abi: this.quoterAbi,
+          functionName: "buildBestSwap",
+          args: [
+            recipient as Address, exactOut,
+            tokenIn as Address, tokenOut as Address,
+            amount, BigInt(slippageBps), deadline,
+            hookPoolFee, hookTickSpacing, hookAddress as Address,
+          ],
+        }) as BuildBestSwapResult;
 
-    if (useViaEth) {
-      // Gnosis (Seer): outcomes trade vs sDAI — skip ViaETH entirely.
-      if (this.chainId === 100) {
-        return mapViaResult(await this.viaToken({ ...routeArgs, mid: GNOSIS_sDAI }));
+        result = {
+          amountIn: best.amountIn,
+          amountOut: best.amountOut,
+          target: target as string,
+          data: callData as string,
+          msgValue: msgValue ?? 0n,
+          isTwoHop: false,
+          sourceA: ammName(best.source),
+          sourceB: null,
+        };
       }
-
-      // Other chains: single-hop ViaETH (router wrap/unwrap).
-      const value = await this.client.readContract({
-        address: this.lensQuoter,
-        abi: this.quoterAbi,
-        functionName: "buildBestSwapViaETH",
-        args: [
-          recipient as Address, exactOut,
-          tokenIn as Address, tokenOut as Address,
-          amount, BigInt(slippageBps), deadline,
-          hookPoolFee, hookTickSpacing, hookAddress as Address,
-        ],
-      }) as BestSwapResult;
-      return mapViaResult(value);
     }
 
-    // Pure ERC20 ↔ ERC20: direct single-hop only (optional V4 hooked candidate).
-    const [best, target, callData, _amountLimit, msgValue] = await this.client.readContract({
-      address: this.lensQuoter,
-      abi: this.quoterAbi,
-      functionName: "buildBestSwap",
-      args: [
-        recipient as Address, exactOut,
-        tokenIn as Address, tokenOut as Address,
-        amount, BigInt(slippageBps), deadline,
-        hookPoolFee, hookTickSpacing, hookAddress as Address,
-      ],
-    }) as BuildBestSwapResult;
+    await assertSwapExecutable(this.client, {
+      account: recipient as Address,
+      tokenIn,
+      amountIn: result.amountIn,
+      result,
+    });
 
-    return {
-      amountIn: best.amountIn,
-      amountOut: best.amountOut,
-      target: target as string,
-      data: callData as string,
-      msgValue: msgValue ?? 0n,
-      isTwoHop: false,
-      sourceA: ammName(best.source),
-      sourceB: null,
-    };
+    return result;
   }
 }
