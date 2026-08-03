@@ -24,7 +24,7 @@ Users approve and call the venue routers returned by builders.
 View getters: `WNATIVE`, `V3_FACTORY`, `V3_QUOTER`, `V3_SWAP_ROUTER`, `V4_POOL_MANAGER`, `V4_QUOTER`, `V4_ROUTER`, `SWAPR_POOL_DEPLOYER`, `SWAPR_QUOTER`, `SWAPR_SWAP_ROUTER`.
 
 - `getQuotes(exactOut, tokenIn, tokenOut, swapAmount)` — best + all venue quotes (no calldata)
-- `buildBestSwap(...)` — single-hop best route + `(target, callData, msgValue)` for an official router
+- `buildBestSwap(...)` — single-hop best route + `(target, callData, msgValue)` for an official router (optional V4 hook candidate)
 - `buildBestSwapViaETH(...)` — via WNATIVE mid (optional V4 hook candidate on single-hop); two-hop uses same-venue path encoding
 - `buildBestSwapViaToken(..., mid)` — configurable mid; two-hop same venue only
 - `limit(exactOut, quoted, bps)` — slippage helper

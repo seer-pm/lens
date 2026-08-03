@@ -200,7 +200,7 @@ contract LensQuoterGnosisTest is Test {
             bytes memory callData,
             uint256 amountLimit,
             uint256 msgValue
-        ) = quoter.buildBestSwap(USER, false, GNOSIS_USDC, GNOSIS_WXDAI, USDC_IN, 50, DEADLINE);
+        ) = quoter.buildBestSwap(USER, false, GNOSIS_USDC, GNOSIS_WXDAI, USDC_IN, 50, DEADLINE, 0, int24(0), address(0));
 
         assertGt(best.amountOut, 0, "quote should have output");
         assertGt(callData.length, 0, "callData should be non-empty");
@@ -223,7 +223,7 @@ contract LensQuoterGnosisTest is Test {
         _mockQuoteExactIn(GNOSIS_WXDAI, GNOSIS_USDC, XDAI_IN, 40e6);
 
         (, address target, bytes memory callData,, uint256 msgValue) =
-            quoter.buildBestSwap(USER, false, address(0), GNOSIS_USDC, XDAI_IN, 50, DEADLINE);
+            quoter.buildBestSwap(USER, false, address(0), GNOSIS_USDC, XDAI_IN, 50, DEADLINE, 0, int24(0), address(0));
 
         assertEq(msgValue, XDAI_IN, "exactIn xDAI: msgValue should be swapAmount");
         assertEq(target, swaprRouter);
@@ -298,7 +298,7 @@ contract LensQuoterGnosisTest is Test {
         address fakeToken = address(0xDEAD);
 
         vm.expectRevert(ILensQuoter.NoRoute.selector);
-        quoter.buildBestSwap(USER, false, fakeToken, GNOSIS_USDC, 1e18, 50, DEADLINE);
+        quoter.buildBestSwap(USER, false, fakeToken, GNOSIS_USDC, 1e18, 50, DEADLINE, 0, int24(0), address(0));
     }
 
     function testBuildBestSwapViaToken_ExactIn_XDAItoUSDC_ViaSDAI() public {
@@ -419,7 +419,7 @@ contract LensQuoterGnosisTest is Test {
         _mockQuoteExactIn(GNOSIS_SDAI, GNOSIS_USDC, 1 ether, 1.965e6);
 
         (ILensQuoter.Quote memory best, address target,,,) =
-            quoter.buildBestSwap(USER, false, GNOSIS_SDAI, GNOSIS_USDC, 1 ether, 50, DEADLINE);
+            quoter.buildBestSwap(USER, false, GNOSIS_SDAI, GNOSIS_USDC, 1 ether, 50, DEADLINE, 0, int24(0), address(0));
 
         assertEq(best.amountOut, 1.965e6, "direct sDAI hop amountOut");
         assertEq(target, swaprRouter);

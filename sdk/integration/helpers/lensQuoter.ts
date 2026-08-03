@@ -84,7 +84,7 @@ export async function lensQuoteV4(
   },
 ): Promise<{ amountIn: bigint; amountOut: bigint }> {
   // Hooked / non-standard fee+spacing pairs are not in getQuotes; pass them via
-  // buildBestSwapViaETH/ViaToken. Standard hookless V4 tiers only here.
+  // buildBestSwap / ViaETH / ViaToken. Standard hookless V4 tiers only here.
   void args.tickSpacing;
   void args.hooks;
   const { quotes } = await getQuotes(

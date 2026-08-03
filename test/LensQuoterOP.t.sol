@@ -83,7 +83,7 @@ contract LensQuoterOPTest is Test {
             bytes memory callData,
             uint256 amountLimit,
             uint256 msgValue
-        ) = quoter.buildBestSwap(USER, false, OP_USDC, OP_WETH, USDC_IN, 50, DEADLINE);
+        ) = quoter.buildBestSwap(USER, false, OP_USDC, OP_WETH, USDC_IN, 50, DEADLINE, 0, int24(0), address(0));
 
         assertGt(best.amountOut, 0, "quote should have output");
         assertGt(callData.length, 0, "callData should be non-empty");
@@ -104,7 +104,7 @@ contract LensQuoterOPTest is Test {
 
     function testBuildBestSwap_ExactIn_ETHtoUSDC() public {
         (, address target, bytes memory callData,, uint256 msgValue) =
-            quoter.buildBestSwap(USER, false, address(0), OP_USDC, ETH_IN, 50, DEADLINE);
+            quoter.buildBestSwap(USER, false, address(0), OP_USDC, ETH_IN, 50, DEADLINE, 0, int24(0), address(0));
 
         assertEq(msgValue, ETH_IN, "exactIn ETH: msgValue should be swapAmount");
 
@@ -171,7 +171,7 @@ contract LensQuoterOPTest is Test {
         address fakeToken = address(0xDEAD);
 
         vm.expectRevert(ILensQuoter.NoRoute.selector);
-        quoter.buildBestSwap(USER, false, fakeToken, OP_USDC, 1e18, 50, DEADLINE);
+        quoter.buildBestSwap(USER, false, fakeToken, OP_USDC, 1e18, 50, DEADLINE, 0, int24(0), address(0));
     }
 
     function testQuoteV3_ExactIn() public {

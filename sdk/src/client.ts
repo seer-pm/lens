@@ -158,7 +158,7 @@ export class Lens {
    * - `intermediate` set → `buildBestSwapViaToken(mid)` only
    * - native / WNATIVE ↔ ERC20 → on Gnosis, `ViaToken(sDAI)` directly;
    *   elsewhere `buildBestSwapViaETH`
-   * - ERC20 ↔ ERC20 → `buildBestSwap` only
+   * - ERC20 ↔ ERC20 → `buildBestSwap` only (optional V4 hooked candidate)
    */
   async quote(params: QuoteParams): Promise<QuoteResult> {
     const {
@@ -202,7 +202,7 @@ export class Lens {
       return mapViaResult(value);
     }
 
-    // Pure ERC20 ↔ ERC20: direct single-hop only.
+    // Pure ERC20 ↔ ERC20: direct single-hop only (optional V4 hooked candidate).
     const [best, target, callData, _amountLimit, msgValue] = await this.client.readContract({
       address: this.lensQuoter,
       abi: this.quoterAbi,
@@ -211,6 +211,7 @@ export class Lens {
         recipient as Address, exactOut,
         tokenIn as Address, tokenOut as Address,
         amount, BigInt(slippageBps), deadline,
+        hookPoolFee, hookTickSpacing, hookAddress as Address,
       ],
     }) as BuildBestSwapResult;
 

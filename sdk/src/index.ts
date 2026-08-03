@@ -21,7 +21,7 @@ export const AMM_NAMES: Record<AMM, string> = {
 export const LENS_QUOTER_ABI = [
   "function buildBestSwapViaETH(address to, bool exactOut, address tokenIn, address tokenOut, uint256 swapAmount, uint256 slippageBps, uint256 deadline, uint24 hookPoolFee, int24 hookTickSpacing, address hookAddress) returns (tuple(uint8 source, uint256 feeBps, uint256 amountIn, uint256 amountOut) a, tuple(uint8 source, uint256 feeBps, uint256 amountIn, uint256 amountOut) b, address target, bytes data, uint256 msgValue)",
   "function buildBestSwapViaToken(address to, bool exactOut, address tokenIn, address tokenOut, uint256 swapAmount, uint256 slippageBps, uint256 deadline, uint24 hookPoolFee, int24 hookTickSpacing, address hookAddress, address mid) returns (tuple(uint8 source, uint256 feeBps, uint256 amountIn, uint256 amountOut) a, tuple(uint8 source, uint256 feeBps, uint256 amountIn, uint256 amountOut) b, address target, bytes data, uint256 msgValue)",
-  "function buildBestSwap(address to, bool exactOut, address tokenIn, address tokenOut, uint256 swapAmount, uint256 slippageBps, uint256 deadline) returns (tuple(uint8 source, uint256 feeBps, uint256 amountIn, uint256 amountOut) best, address target, bytes callData, uint256 amountLimit, uint256 msgValue)",
+  "function buildBestSwap(address to, bool exactOut, address tokenIn, address tokenOut, uint256 swapAmount, uint256 slippageBps, uint256 deadline, uint24 hookPoolFee, int24 hookTickSpacing, address hookAddress) returns (tuple(uint8 source, uint256 feeBps, uint256 amountIn, uint256 amountOut) best, address target, bytes callData, uint256 amountLimit, uint256 msgValue)",
   "function V3_SWAP_ROUTER() view returns (address)",
   "function V4_ROUTER() view returns (address)",
   "function SWAPR_SWAP_ROUTER() view returns (address)",
@@ -31,28 +31,28 @@ export const LENS_QUOTER_ABI = [
 /** Per-chain LensQuoter, official DEX routers, and wrapped native. */
 export const CHAINS = {
   1: {
-    lensQuoter: "0xae300296486a63621f7f31E1B94aD22d32347deA",
+    lensQuoter: "0xaCE2C61E250c2d019b9Ed7FEf6A441022D6Ec7d2",
     v3SwapRouter: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
     v4Router: "0x00000000000044a361Ae3cAc094c9D1b14Eece97",
     swaprSwapRouter: "0x0000000000000000000000000000000000000000",
     wnative: "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
   },
   10: {
-    lensQuoter: "0xcBBbABD15895ae7b2e28BE6f250729098F1c69FA",
+    lensQuoter: "0x591aF101cAf2b7351C74c25F5E64bC2E062D2843",
     v3SwapRouter: "0x68b3465833fb72A70ecDF485E0e4C7bD8665Fc45",
     v4Router: "0x00000000000044a361Ae3cAc094c9D1b14Eece97",
     swaprSwapRouter: "0x0000000000000000000000000000000000000000",
     wnative: "0x4200000000000000000000000000000000000006",
   },
   100: {
-    lensQuoter: "0xEe7596551a8339674d9Ee4B05b1A8E49cf738825",
+    lensQuoter: "0xE8E3d230C1c17C7249126036F170027a664d1FbA",
     v3SwapRouter: "0x0000000000000000000000000000000000000000",
     v4Router: "0x0000000000000000000000000000000000000000",
     swaprSwapRouter: "0xfFB643E73f280B97809A8b41f7232AB401a04ee1",
     wnative: "0xe91D153E0b41518A2Ce8Dd3D7944Fa863463a97d",
   },
   8453: {
-    lensQuoter: "0xcBBbABD15895ae7b2e28BE6f250729098F1c69FA",
+    lensQuoter: "0x591aF101cAf2b7351C74c25F5E64bC2E062D2843",
     v3SwapRouter: "0x2626664c2603336E57B271c5C0b26F421741e481",
     v4Router: "0x00000000000044a361Ae3cAc094c9D1b14Eece97",
     swaprSwapRouter: "0x0000000000000000000000000000000000000000",
@@ -94,7 +94,7 @@ export interface QuoteParams extends BaseQuoteParams {
   deadline?: bigint;
   /** false = exactIn (default); true = exactOut. `amount` is amountIn or desired amountOut accordingly. */
   exactOut?: boolean;
-  /** Optional V4 hooked-pool candidate (exactIn; can beat the primary route). */
+  /** Optional V4 hooked-pool candidate (exactIn/exactOut; can beat the primary route). */
   hookPoolFee?: number;
   hookTickSpacing?: number;
   hookAddress?: string;

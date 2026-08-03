@@ -23,7 +23,7 @@ const emptyB = { source: 0, feeBps: 0n, amountIn: 0n, amountOut: 0n };
 function mockClient(handlers: {
   viaEth?: () => Promise<unknown>;
   viaToken?: (args: unknown[]) => Promise<unknown>;
-  buildBestSwap?: () => Promise<unknown>;
+  buildBestSwap?: (args: unknown[]) => Promise<unknown>;
 }): PublicClient {
   return {
     readContract: async ({
@@ -43,7 +43,7 @@ function mockClient(handlers: {
       }
       if (functionName === "buildBestSwap") {
         if (!handlers.buildBestSwap) throw new Error("unexpected buildBestSwap");
-        return handlers.buildBestSwap();
+        return handlers.buildBestSwap(args ?? []);
       }
       throw new Error(`unexpected ${functionName}`);
     },
@@ -76,6 +76,30 @@ describe("quote ERC20 ↔ ERC20", () => {
     expect(result.target).toBe(TARGET);
     expect(result.data).toBe(CALL_DATA);
     expect(result.msgValue).toBe(0n);
+  });
+
+  it("forwards V4 hook args to buildBestSwap", async () => {
+    const HOOK = "0x8D34ff3de81395859E14267f2678a3044344D040";
+    const buildBestSwap = vi.fn(async () => [bestQuote, TARGET, CALL_DATA, 1_990_000n, 0n]);
+    const client = mockClient({ buildBestSwap });
+
+    const lens = new Lens(client, 8453);
+    await lens.quote({
+      tokenIn: TOKEN_A,
+      tokenOut: TOKEN_B,
+      amount: 1_000_000n,
+      recipient: RECIPIENT,
+      hookPoolFee: 3000,
+      hookTickSpacing: 60,
+      hookAddress: HOOK,
+    });
+
+    expect(buildBestSwap).toHaveBeenCalledOnce();
+    const args = buildBestSwap.mock.calls[0]![0] as unknown[];
+    // [to, exactOut, tokenIn, tokenOut, amount, slippageBps, deadline, hookPoolFee, hookTickSpacing, hookAddress]
+    expect(args[7]).toBe(3000);
+    expect(args[8]).toBe(60);
+    expect(args[9]).toBe(HOOK);
   });
 
   it("uses buildBestSwap for sDAI ↔ ERC20 (no ViaETH, no ViaToken)", async () => {

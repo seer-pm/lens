@@ -92,10 +92,10 @@ interface ILensQuoter {
     // ══════════════════════════════════════════════════════════════════════════════
 
     /// @notice Build a single-hop call to the official DEX router for the best direct route
-    ///         (UNI_V3 / UNI_V4 / SWAPR_V3). No intermediate hop.
+    ///         (UNI_V3 / UNI_V4 / SWAPR_V3 / optional UNI_V4_HOOKED). No intermediate hop.
     /// @dev Prefer when you want one calldata blob and do not need (or cannot use)
     ///      a WNATIVE/mid bridge. Reverts `NoRoute` if no venue has liquidity.
-    ///      Typical SDK fallback after ViaETH fails.
+    ///      Optional V4 hooked exactIn/exactOut candidate can beat the hookless single-hop.
     /// @param to Recipient of the swap output
     /// @param exactOut Whether this is an exact output swap
     /// @param tokenIn Input token (address(0) for native)
@@ -103,6 +103,9 @@ interface ILensQuoter {
     /// @param swapAmount Amount to swap
     /// @param slippageBps Slippage tolerance in basis points
     /// @param deadline Transaction deadline encoded into calldata
+    /// @param hookPoolFee V4 hooked pool fee (ignored if hookAddress is address(0))
+    /// @param hookTickSpacing V4 hooked pool tick spacing
+    /// @param hookAddress Hook contract to consider as a candidate (address(0) to skip)
     /// @return best Winning quote
     /// @return target Official router to call (`V3_SWAP_ROUTER` / `V4_ROUTER` / `SWAPR_SWAP_ROUTER`)
     /// @return callData Encoded call for `target`
@@ -115,7 +118,10 @@ interface ILensQuoter {
         address tokenOut,
         uint256 swapAmount,
         uint256 slippageBps,
-        uint256 deadline
+        uint256 deadline,
+        uint24 hookPoolFee,
+        int24 hookTickSpacing,
+        address hookAddress
     )
         external
         returns (
@@ -131,7 +137,7 @@ interface ILensQuoter {
     ///      Equivalent to `buildBestSwapViaToken` with `mid = WNATIVE`:
     ///      single-hop if either side is already native/WNATIVE; otherwise
     ///      `tokenIn → WNATIVE → tokenOut` on the **same** venue (cross-venue two-hop
-    ///      is not supported). Supports optional V4 hooked exactIn candidate (direct
+    ///      is not supported). Supports optional V4 hooked exactIn/exactOut candidate (direct
     ///      hop, can beat single-hop or two-hop).
     ///      Exact-out eth-in refunds excess native to `msg.sender` (DEX router behavior).
     /// @param to Final recipient of tokenOut
@@ -175,7 +181,7 @@ interface ILensQuoter {
     ///      side is already `mid`. `mid == address(0)` defaults to WNATIVE (same as
     ///      ViaETH). Two-hop routes must use the **same** venue for both legs and are
     ///      encoded as a multi-hop path on that venue's router. Optional V4 hooked
-    ///      exactIn candidate competes as a direct hop against single-hop and two-hop.
+    ///      exactIn/exactOut candidate competes as a direct hop against single-hop and two-hop.
     ///      Exact-out eth-in refunds excess native to `msg.sender` (DEX router behavior).
     /// @param to Final recipient of tokenOut
     /// @param exactOut Whether this is an exact output swap

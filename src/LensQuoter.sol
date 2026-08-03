@@ -364,7 +364,10 @@ contract LensQuoter is ILensQuoter {
         address tokenOut,
         uint256 swapAmount,
         uint256 slippageBps,
-        uint256 deadline
+        uint256 deadline,
+        uint24 hookPoolFee,
+        int24 hookTickSpacing,
+        address hookAddress
     )
         public
         override
@@ -378,7 +381,37 @@ contract LensQuoter is ILensQuoter {
     {
         unchecked {
             (best,) = getQuotes(exactOut, tokenIn, tokenOut, swapAmount);
-            if (best.amountIn == 0 && best.amountOut == 0) revert NoRoute();
+            bool hasHookless = !(best.amountIn == 0 && best.amountOut == 0);
+
+            // Prefer a V4 hooked pool when it beats the hookless single-hop.
+            {
+                uint256 beatAmount = hasHookless ? (exactOut ? best.amountIn : best.amountOut) : 0;
+                (bool hookedOk, Quote memory hookedBest, address hookedTgt, bytes memory hookedData, uint256 hookedVal)
+                = _tryBuildHooked(
+                    to,
+                    exactOut,
+                    tokenIn,
+                    tokenOut,
+                    swapAmount,
+                    slippageBps,
+                    deadline,
+                    hookPoolFee,
+                    hookTickSpacing,
+                    hookAddress,
+                    beatAmount
+                );
+                if (hookedOk) {
+                    best = hookedBest;
+                    target = hookedTgt;
+                    callData = hookedData;
+                    uint256 hookedQuoted = exactOut ? hookedBest.amountIn : hookedBest.amountOut;
+                    amountLimit = SlippageLib.limit(exactOut, hookedQuoted, slippageBps);
+                    msgValue = hookedVal;
+                    return (best, target, callData, amountLimit, msgValue);
+                }
+            }
+
+            if (!hasHookless) revert NoRoute();
 
             uint256 quoted = exactOut ? best.amountIn : best.amountOut;
             amountLimit = SlippageLib.limit(exactOut, quoted, slippageBps);
@@ -392,6 +425,7 @@ contract LensQuoter is ILensQuoter {
 
     /// @dev Wraps `buildBestSwap` in try/catch so a missing route on the direct
     ///      leg doesn't revert the whole ViaToken/ViaETH build.
+    ///      Passes zero hooks — ViaETH/ViaToken run their own hooked candidate.
     function _bestSingleHop(
         address to,
         bool exactOut,
@@ -411,7 +445,9 @@ contract LensQuoter is ILensQuoter {
             uint256 msgValue
         )
     {
-        try this.buildBestSwap(to, exactOut, tokenIn, tokenOut, amount, slippageBps, deadline)
+        try this.buildBestSwap(
+            to, exactOut, tokenIn, tokenOut, amount, slippageBps, deadline, 0, int24(0), address(0)
+        )
         returns (Quote memory q_, address t_, bytes memory d_, uint256 l_, uint256 v_) {
             return (true, q_, t_, d_, l_, v_);
         } catch {
@@ -419,25 +455,28 @@ contract LensQuoter is ILensQuoter {
         }
     }
 
-    // ── V4 hooked pools (exactIn single-hop candidate) ──
+    // ── V4 hooked pools (exactIn / exactOut single-hop candidate) ──
 
     /// @dev Quote a V4 hooked pool via the official V4Quoter (unlock simulation,
-    ///      including hook callbacks). Returns 0 on failure (`quoteV4` catches).
+    ///      including hook callbacks). Returns (0, 0) on failure (`quoteV4` catches).
     function _tryQuoteV4Hooked(
+        bool exactOut,
         address tokenIn,
         address tokenOut,
         uint256 amount,
         uint24 fee,
         int24 tick,
         address hook
-    ) internal returns (uint256 out) {
-        if (V4_QUOTER == address(0)) return 0;
-        (, out) = quoteV4(false, tokenIn, tokenOut, fee, tick, hook, amount);
+    ) internal returns (uint256 amountIn, uint256 amountOut) {
+        if (V4_QUOTER == address(0)) return (0, 0);
+        return quoteV4(exactOut, tokenIn, tokenOut, fee, tick, hook, amount);
     }
 
-    /// @dev Build a hooked exactIn route if the quote beats `beatOut` (or `beatOut == 0`).
-    function _tryBuildHookedExactIn(
+    /// @dev Build a hooked route if the quote beats `beatAmount` (or `beatAmount == 0`).
+    ///      exactIn: beat on amountOut (higher wins); exactOut: beat on amountIn (lower wins).
+    function _tryBuildHooked(
         address to,
+        bool exactOut,
         address tokenIn,
         address tokenOut,
         uint256 swapAmount,
@@ -446,23 +485,30 @@ contract LensQuoter is ILensQuoter {
         uint24 hookPoolFee,
         int24 hookTickSpacing,
         address hookAddress,
-        uint256 beatOut
+        uint256 beatAmount
     )
         internal
         returns (bool ok, Quote memory best, address tgt, bytes memory callData, uint256 val)
     {
         if (hookAddress == address(0) || V4_ROUTER == address(0)) return (false, best, address(0), "", 0);
-        uint256 hookedOut = _tryQuoteV4Hooked(
-            tokenIn, tokenOut, swapAmount, hookPoolFee, hookTickSpacing, hookAddress
+        (uint256 hookedIn, uint256 hookedOut) = _tryQuoteV4Hooked(
+            exactOut, tokenIn, tokenOut, swapAmount, hookPoolFee, hookTickSpacing, hookAddress
         );
-        if (hookedOut == 0 || (beatOut != 0 && hookedOut <= beatOut)) {
-            return (false, best, address(0), "", 0);
+        if (!exactOut) {
+            if (hookedOut == 0 || (beatAmount != 0 && hookedOut <= beatAmount)) {
+                return (false, best, address(0), "", 0);
+            }
+        } else {
+            if (hookedIn == 0 || (beatAmount != 0 && hookedIn >= beatAmount)) {
+                return (false, best, address(0), "", 0);
+            }
         }
-        best = Quote(AMM.UNI_V4_HOOKED, hookPoolFee / 100, swapAmount, hookedOut);
-        uint256 lim = SlippageLib.limit(false, hookedOut, slippageBps);
+        best = Quote(AMM.UNI_V4_HOOKED, hookPoolFee / 100, hookedIn, hookedOut);
+        uint256 quoted = exactOut ? hookedIn : hookedOut;
+        uint256 lim = SlippageLib.limit(exactOut, quoted, slippageBps);
         tgt = V4_ROUTER;
         callData = _buildV4Call(
-            false,
+            exactOut,
             to,
             tokenIn,
             tokenOut,
@@ -473,7 +519,7 @@ contract LensQuoter is ILensQuoter {
             hookTickSpacing,
             hookAddress
         );
-        val = tokenIn == address(0) ? swapAmount : 0;
+        val = _requiredMsgValue(exactOut, tokenIn, swapAmount, lim);
         return (true, best, tgt, callData, val);
     }
 
@@ -750,11 +796,13 @@ contract LensQuoter is ILensQuoter {
                         to, exactOut, tokenIn, tokenOut, swapAmount, slippageBps, deadline
                     );
 
-                // Prefer a V4 hooked pool when it beats the hookless single-hop (exactIn).
-                if (!exactOut) {
+                // Prefer a V4 hooked pool when it beats the hookless single-hop.
+                {
+                    uint256 beatAmount = ok ? (exactOut ? best.amountIn : best.amountOut) : 0;
                     (bool hookedOk, Quote memory hookedBest, address hookedTgt, bytes memory hookedData, uint256 hookedVal)
-                    = _tryBuildHookedExactIn(
+                    = _tryBuildHooked(
                         to,
+                        exactOut,
                         tokenIn,
                         tokenOut,
                         swapAmount,
@@ -763,7 +811,7 @@ contract LensQuoter is ILensQuoter {
                         hookPoolFee,
                         hookTickSpacing,
                         hookAddress,
-                        ok ? best.amountOut : 0
+                        beatAmount
                     );
                     if (hookedOk) {
                         ok = true;
@@ -788,7 +836,7 @@ contract LensQuoter is ILensQuoter {
             // Slippage applies once to the final amount (like a multi-hop exactInput path).
             // exactIn quotes hop2 with hop1's full mid out; exactOut quotes hop1 for the
             // mid amount hop2 needs (no inter-hop pad).
-            // A direct hooked pool can still win over the two-hop (exactIn).
+            // A direct hooked pool can still win over the two-hop.
             bool twoOk;
             Quote memory hopA;
             Quote memory hopB;
@@ -803,10 +851,12 @@ contract LensQuoter is ILensQuoter {
                 }
             }
 
-            if (!exactOut) {
+            {
+                uint256 beatAmount = twoOk ? (exactOut ? hopA.amountIn : hopB.amountOut) : 0;
                 (bool hookedOk, Quote memory hookedBest, address hookedTgt, bytes memory hookedData, uint256 hookedVal)
-                = _tryBuildHookedExactIn(
+                = _tryBuildHooked(
                     to,
+                    exactOut,
                     tokenIn,
                     tokenOut,
                     swapAmount,
@@ -815,7 +865,7 @@ contract LensQuoter is ILensQuoter {
                     hookPoolFee,
                     hookTickSpacing,
                     hookAddress,
-                    twoOk ? hopB.amountOut : 0
+                    beatAmount
                 );
                 if (hookedOk) {
                     a = hookedBest;

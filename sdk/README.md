@@ -83,11 +83,11 @@ Exported from `@seer-pm/lens/client`.
 
 Builds official-router calldata for Seer trade shapes:
 
-- **collateral ↔ outcome** (ERC20 ↔ ERC20) → direct `buildBestSwap`
+- **collateral ↔ outcome** (ERC20 ↔ ERC20) → direct `buildBestSwap` (optional V4 hooked candidate)
 - **native / wrapped-native ↔ outcome** → on Gnosis, `ViaToken(sDAI)` directly; elsewhere `buildBestSwapViaETH`
 - **`intermediate` set** → two-hop (or one-hop) via that mid (`buildBestSwapViaToken`)
 
-Pass `exactOut: true` for exact-out quotes (`amount` = desired output; `result.amountIn` = required input). Optional hook args enable a V4 hooked-pool candidate (exactIn).
+Pass `exactOut: true` for exact-out quotes (`amount` = desired output; `result.amountIn` = required input). Optional `hookPoolFee` / `hookTickSpacing` / `hookAddress` enable a V4 hooked-pool candidate on exactIn or exactOut (including ERC20↔ERC20).
 
 ```typescript
 const result = await lens.quote({

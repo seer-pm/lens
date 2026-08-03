@@ -155,7 +155,7 @@ describe("OP Uni V3/V4 parity vs official SDKs", () => {
         address: fork.lensQuoter,
         abi: LENS_QUOTER_ABI,
         functionName: "buildBestSwap",
-        args: [user, false, zeroAddress, OP_USDC, ETH_IN, 0n, deadline],
+        args: [user, false, zeroAddress, OP_USDC, ETH_IN, 0n, deadline, 0, 0, zeroAddress],
       });
       const [best, target, callData, , msgValue] = result as readonly [
         { amountOut: bigint },
