@@ -6,6 +6,7 @@ import {
   ETH,
   CHAINS,
   InsufficientLiquidityError,
+  SwapRevertsError,
 } from "./client.js";
 import {
   assertSwapExecutable,
@@ -492,7 +493,82 @@ describe("assertSwapExecutable", () => {
     ).rejects.toBeInstanceOf(InsufficientLiquidityError);
   });
 
-  it("skips (no throw) when unlimited simulation fails", async () => {
+  const PROBE_ADDRESS = "0x0000000000000000000000000000000000f0f0f0";
+  const WORD_ONE = `0x${"0".repeat(63)}1`;
+  const WORD_MAX = `0x${"f".repeat(64)}`;
+  const AMOUNT_IN = 1_000_000n;
+  const WORD_AMOUNT_IN = `0x${AMOUNT_IN.toString(16).padStart(64, "0")}`;
+
+  /**
+   * Simulates the override-verification probes: the code-override support check,
+   * `balanceOf` and `allowance`. The swap call itself always reverts.
+   */
+  function revertingSwapClient(
+    overrides: { probe?: string; balance?: string; allowance?: string } = {},
+  ) {
+    return mockClient({
+      call: async (args: unknown) => {
+        const { to, data } = args as { to: string; data: string };
+        if (to === PROBE_ADDRESS) return { data: overrides.probe ?? WORD_ONE };
+        if (data.startsWith("0x70a08231"))
+          return { data: overrides.balance ?? WORD_AMOUNT_IN };
+        if (data.startsWith("0xdd62ed3e"))
+          return { data: overrides.allowance ?? WORD_MAX };
+        throw new Error("execution reverted");
+      },
+    });
+  }
+
+  it("throws SwapRevertsError when the sim reverts and the overrides applied", async () => {
+    const err = await assertSwapExecutable(revertingSwapClient(), {
+      account: RECIPIENT,
+      tokenIn: TOKEN_A,
+      amountIn: AMOUNT_IN,
+      result,
+    }).then(
+      () => null,
+      (e) => e,
+    );
+
+    expect(err).toBeInstanceOf(SwapRevertsError);
+    expect(err.code).toBe("SWAP_REVERTS");
+    expect(err.message).toMatch(/execution reverted/);
+  });
+
+  it("skips when the sim reverts but the balance override did not apply", async () => {
+    await expect(
+      assertSwapExecutable(revertingSwapClient({ balance: WORD_ONE }), {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: AMOUNT_IN,
+        result,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("skips when the sim reverts but the allowance override did not apply", async () => {
+    await expect(
+      assertSwapExecutable(revertingSwapClient({ allowance: WORD_ONE }), {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: AMOUNT_IN,
+        result,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("skips when the node ignores state overrides", async () => {
+    await expect(
+      assertSwapExecutable(revertingSwapClient({ probe: "0x" }), {
+        account: RECIPIENT,
+        tokenIn: TOKEN_A,
+        amountIn: AMOUNT_IN,
+        result,
+      }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("skips (no throw) when every simulation call fails", async () => {
     const client = mockClient({
       call: async () => {
         throw new Error("STF");
@@ -503,7 +579,7 @@ describe("assertSwapExecutable", () => {
       assertSwapExecutable(client, {
         account: RECIPIENT,
         tokenIn: TOKEN_A,
-        amountIn: 1_000_000n,
+        amountIn: AMOUNT_IN,
         result,
       }),
     ).resolves.toBeUndefined();

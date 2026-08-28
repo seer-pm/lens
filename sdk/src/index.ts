@@ -45,7 +45,7 @@ export const CHAINS = {
     wnative: "0x4200000000000000000000000000000000000006",
   },
   100: {
-    lensQuoter: "0xE8E3d230C1c17C7249126036F170027a664d1FbA",
+    lensQuoter: "0x82150d38288e53AfcF20a5eEee47682c5Ef796d8",
     v3SwapRouter: "0x0000000000000000000000000000000000000000",
     v4Router: "0x0000000000000000000000000000000000000000",
     swaprSwapRouter: "0xfFB643E73f280B97809A8b41f7232AB401a04ee1",
@@ -108,7 +108,7 @@ export interface QuoteParams extends BaseQuoteParams {
 
 // ---- Errors ----
 
-export { InsufficientLiquidityError } from "./errors.js";
+export { InsufficientLiquidityError, SwapRevertsError } from "./errors.js";
 
 // ---- Helpers ----
 

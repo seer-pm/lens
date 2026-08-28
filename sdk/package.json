@@ -1,6 +1,6 @@
 {
   "name": "@seer-pm/lens",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "TypeScript SDK for Seer market swaps (collateral ↔ outcome) via LensQuoter",
   "license": "MIT",
   "repository": {

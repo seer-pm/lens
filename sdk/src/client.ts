@@ -30,6 +30,7 @@ export {
   CHAINS,
   LENS_QUOTER_ABI, defaultDeadline,
   InsufficientLiquidityError,
+  SwapRevertsError,
 } from "./index.js";
 export type { QuoteResult, BaseQuoteParams, QuoteParams, ChainId } from "./index.js";
 export { assertSwapExecutable } from "./gasGuard.js";

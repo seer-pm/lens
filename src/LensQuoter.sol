@@ -678,6 +678,7 @@ contract LensQuoter is ILensQuoter {
                     IAlgebraSwapRouter.ExactOutputSingleParams({
                         tokenIn: tIn,
                         tokenOut: tOut,
+                        fee: 0, // unused by Algebra; kept for ABI compatibility
                         recipient: swapRecipient,
                         deadline: deadline,
                         amountOut: swapAmount,
@@ -1366,9 +1367,14 @@ interface IAlgebraSwapRouter {
         uint160 limitSqrtPrice;
     }
 
+    /// @dev Unlike `ExactInputSingleParams`, this one keeps the `uint24 fee` slot inherited
+    /// from the Uniswap V3 fork. Algebra ignores the value, but it is part of the deployed
+    /// router's ABI: dropping it changes the selector from 0xdb3e2198 to 0x61d4d5b3, which
+    /// the router does not implement, and the call reverts with no data.
     struct ExactOutputSingleParams {
         address tokenIn;
         address tokenOut;
+        uint24 fee;
         address recipient;
         uint256 deadline;
         uint256 amountOut;

@@ -12,7 +12,7 @@ import {
   type PublicClient,
   type StateOverride,
 } from "viem";
-import { InsufficientLiquidityError } from "./errors.js";
+import { InsufficientLiquidityError, SwapRevertsError } from "./errors.js";
 import type { QuoteResult } from "./index.js";
 
 /** Fraction of block.gasLimit the swap is allowed to consume (90%). */
@@ -100,13 +100,106 @@ function maxGasForBlock(gasLimit: bigint): bigint {
   return (gasLimit * GAS_LIMIT_BPS) / 10000n;
 }
 
+/** Scratch address for the override-support probe; holds no real code on any chain. */
+const PROBE_ADDRESS = "0x0000000000000000000000000000000000f0f0f0" as const;
+/** Runtime that returns uint256(1): PUSH1 01, PUSH1 00, MSTORE, PUSH1 20, PUSH1 00, RETURN. */
+const PROBE_CODE = "0x600160005260206000f3" as const;
+const ONE_WORD = numberToHex(1n, { size: 32 });
+
+const BALANCE_OF_SELECTOR = "0x70a08231";
+const ALLOWANCE_SELECTOR = "0xdd62ed3e";
+
+function encodeAddressArgs(...args: Address[]): Hex {
+  return encodeAbiParameters(
+    args.map(() => ({ type: "address" }) as const),
+    args,
+  );
+}
+
+/** `true` when the node applied our `code` override — i.e. it honours state overrides at all. */
+async function nodeAppliesStateOverrides(client: PublicClient): Promise<boolean> {
+  try {
+    const res = await client.call({
+      to: PROBE_ADDRESS,
+      data: "0x",
+      stateOverride: [{ address: PROBE_ADDRESS, code: PROBE_CODE }],
+    });
+    return res.data === ONE_WORD;
+  } catch {
+    return false;
+  }
+}
+
+async function readWord(
+  client: PublicClient,
+  to: Address,
+  data: Hex,
+  stateOverride: StateOverride,
+): Promise<Hex | undefined> {
+  try {
+    const res = await client.call({ to, data, stateOverride });
+    return res.data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Confirms the overrides that make the swap payable actually took effect.
+ *
+ * `erc20SpendOverride` guesses the OpenZeppelin storage layout (balances in slot 0,
+ * allowances in slot 1). For a token that lays its storage out differently the
+ * injected balance/allowance never lands, and the swap then reverts for reasons that
+ * have nothing to do with the router — so we must not blame the calldata.
+ */
+async function swapOverridesApplied(params: {
+  client: PublicClient;
+  account: Address;
+  tokenIn: string;
+  amountIn: bigint;
+  target: Address;
+  stateOverride: StateOverride;
+}): Promise<boolean> {
+  const { client, account, tokenIn, amountIn, target, stateOverride } = params;
+
+  if (!(await nodeAppliesStateOverrides(client))) return false;
+  if (isNative(tokenIn)) return true; // only the plain `balance` override is involved
+
+  const token = tokenIn as Address;
+  const expectedBalance = numberToHex(amountIn > 0n ? amountIn : 1n, { size: 32 });
+
+  const balance = await readWord(
+    client,
+    token,
+    `${BALANCE_OF_SELECTOR}${encodeAddressArgs(account).slice(2)}`,
+    stateOverride,
+  );
+  if (balance !== expectedBalance) return false;
+
+  const allowance = await readWord(
+    client,
+    token,
+    `${ALLOWANCE_SELECTOR}${encodeAddressArgs(account, target).slice(2)}`,
+    stateOverride,
+  );
+  return allowance === numberToHex(maxUint256, { size: 32 });
+}
+
+function revertDetail(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  const short = (error as { shortMessage?: string }).shortMessage;
+  return (short ?? error.message).split("\n")[0]?.trim() || undefined;
+}
+
 /**
  * After LensQuoter builds calldata, verify the swap fits in a block.
  *
  * 1. `eth_call` with ERC20 allowance/balance overrides (no prior approve needed).
  * 2. If that succeeds, repeat with `gas = 90% of block.gasLimit`.
  * 3. Unlimited OK + capped fail → {@link InsufficientLiquidityError}.
- * 4. If the unlimited sim fails (non-standard token storage, flaky RPC), skip
+ * 4. If the unlimited sim reverts, re-check that the overrides applied. If they
+ *    did, the router really rejects the calldata → {@link SwapRevertsError}. If
+ *    they did not (non-standard token storage, RPC without state overrides), skip
  *    quietly — never false-positive as liquidity.
  */
 export async function assertSwapExecutable(
@@ -149,8 +242,17 @@ export async function assertSwapExecutable(
 
   try {
     await client.call(base);
-  } catch {
-    return;
+  } catch (e) {
+    const applied = await swapOverridesApplied({
+      client,
+      account,
+      tokenIn,
+      amountIn,
+      target,
+      stateOverride,
+    });
+    if (!applied) return;
+    throw new SwapRevertsError({ cause: e, detail: revertDetail(e) });
   }
 
   try {

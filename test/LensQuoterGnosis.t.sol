@@ -3,7 +3,7 @@ pragma solidity ^0.8.33;
 
 import "forge-std/Test.sol";
 import {ILensQuoter} from "../src/ILensQuoter.sol";
-import {LensQuoter} from "../src/LensQuoter.sol";
+import {IAlgebraSwapRouter, LensQuoter} from "../src/LensQuoter.sol";
 import {MockAlgebraPool} from "./mocks/MockAlgebraPool.sol";
 import {ChainConfig} from "../script/ChainConfig.sol";
 
@@ -435,5 +435,99 @@ contract LensQuoterGnosisTest is Test {
         assertTrue(best.source == ILensQuoter.AMM.SWAPR_V3, "source should be Swapr");
         assertEq(best.amountIn, XDAI_IN);
         assertGt(best.amountOut, 0, "Swapr quote should return output");
+    }
+
+    /// @dev Swapr's router keeps a `uint24 fee` field in ExactOutputSingleParams (a leftover
+    /// from the Uniswap V3 fork) even though ExactInputSingleParams has none. Encoding the
+    /// fee-less Algebra shape yields selector 0x61d4d5b3, which the router does not implement,
+    /// so the call falls through to a bare revert with no data.
+    function testBuildBestSwap_ExactOut_SelectorMatchesRouter() public {
+        _mockQuoteExactOut(GNOSIS_SDAI, GNOSIS_USDC, 50e6, 50_505_051);
+
+        (,, bytes memory callData,,) = quoter.buildBestSwap(
+            USER, true, GNOSIS_SDAI, GNOSIS_USDC, 50e6, 50, DEADLINE, 0, int24(0), address(0)
+        );
+
+        assertEq(
+            bytes4(callData),
+            IAlgebraSwapRouter.exactOutputSingle.selector,
+            "callData should target exactOutputSingle"
+        );
+        assertEq(bytes4(callData), bytes4(0xdb3e2198), "Swapr exactOutputSingle takes a uint24 fee");
+    }
+
+    function testBuildBestSwap_ExactOut_SDAItoUSDC() public {
+        _mockQuoteExactOut(GNOSIS_SDAI, GNOSIS_USDC, 50e6, 50_505_051);
+
+        (
+            ILensQuoter.Quote memory best,
+            address target,
+            bytes memory callData,
+            uint256 amountLimit,
+            uint256 msgValue
+        ) = quoter.buildBestSwap(
+            USER, true, GNOSIS_SDAI, GNOSIS_USDC, 50e6, 50, DEADLINE, 0, int24(0), address(0)
+        );
+
+        assertEq(best.amountOut, 50e6, "quote output should match target");
+        assertGt(best.amountIn, 0, "quote should require input");
+        assertGt(callData.length, 0, "callData should be non-empty");
+        assertGt(amountLimit, 0, "amountLimit should be non-zero");
+        assertEq(msgValue, 0, "ERC20 input: no msg.value");
+        assertEq(target, swaprRouter, "target should be Swapr router");
+
+        uint256 usdcBefore = IERC20(GNOSIS_USDC).balanceOf(USER);
+        uint256 sdaiBefore = IERC20(GNOSIS_SDAI).balanceOf(USER);
+
+        vm.prank(USER);
+        (bool ok,) = target.call(callData);
+        assertTrue(ok, "router call should succeed");
+
+        assertEq(IERC20(GNOSIS_USDC).balanceOf(USER) - usdcBefore, 50e6, "should receive exact output");
+        assertLe(sdaiBefore - IERC20(GNOSIS_SDAI).balanceOf(USER), amountLimit, "should spend at most amountLimit");
+    }
+
+    /// @dev exactOut with native input wraps the swap in multicall + refundNativeToken.
+    function testBuildBestSwap_ExactOut_XDAItoUSDC_RefundsNative() public {
+        _mockQuoteExactOut(GNOSIS_WXDAI, GNOSIS_USDC, 40e6, 40_404_041);
+
+        (, address target, bytes memory callData, uint256 amountLimit, uint256 msgValue) = quoter
+            .buildBestSwap(USER, true, address(0), GNOSIS_USDC, 40e6, 50, DEADLINE, 0, int24(0), address(0));
+
+        assertEq(target, swaprRouter);
+        assertEq(msgValue, amountLimit, "exactOut xDAI: msgValue should be amountLimit");
+        assertEq(bytes4(callData), IAlgebraSwapRouter.multicall.selector, "should batch swap + refund");
+
+        uint256 usdcBefore = IERC20(GNOSIS_USDC).balanceOf(USER);
+        uint256 xdaiBefore = USER.balance;
+
+        vm.prank(USER);
+        (bool ok,) = target.call{value: msgValue}(callData);
+        assertTrue(ok, "router call should succeed");
+
+        assertEq(IERC20(GNOSIS_USDC).balanceOf(USER) - usdcBefore, 40e6, "should receive exact output");
+        assertLe(xdaiBefore - USER.balance, amountLimit, "unused xDAI should be refunded");
+    }
+
+    /// @dev exactOut with native output wraps the swap in multicall + unwrapWNativeToken.
+    function testBuildBestSwap_ExactOut_USDCtoXDAI_UnwrapsNative() public {
+        _mockQuoteExactOut(GNOSIS_USDC, GNOSIS_WXDAI, 1e6, 1_010_102);
+
+        (, address target, bytes memory callData, uint256 amountLimit, uint256 msgValue) = quoter
+            .buildBestSwap(USER, true, GNOSIS_USDC, address(0), 1e6, 50, DEADLINE, 0, int24(0), address(0));
+
+        assertEq(target, swaprRouter);
+        assertEq(msgValue, 0, "ERC20 input: no msg.value");
+        assertEq(bytes4(callData), IAlgebraSwapRouter.multicall.selector, "should batch swap + unwrap");
+
+        uint256 xdaiBefore = USER.balance;
+        uint256 usdcBefore = IERC20(GNOSIS_USDC).balanceOf(USER);
+
+        vm.prank(USER);
+        (bool ok,) = target.call(callData);
+        assertTrue(ok, "router call should succeed");
+
+        assertEq(USER.balance - xdaiBefore, 1e6, "should receive exact native output");
+        assertLe(usdcBefore - IERC20(GNOSIS_USDC).balanceOf(USER), amountLimit, "should spend at most amountLimit");
     }
 }

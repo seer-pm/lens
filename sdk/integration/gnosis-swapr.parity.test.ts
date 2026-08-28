@@ -186,6 +186,54 @@ describe("Gnosis Seer parity: Lens.quote vs SwaprV3Trade", () => {
     });
   });
 
+  /**
+   * Regression: Swapr's `ExactOutputSingleParams` carries a `uint24 fee` that
+   * `ExactInputSingleParams` does not. Encoding the fee-less Algebra shape yields
+   * selector 0x61d4d5b3, which the deployed router does not implement, so every
+   * exact-out swap reverted with no data.
+   *
+   * `Lens.quote` runs the executability guard, so these also assert the built
+   * calldata actually simulates against the live router.
+   */
+  describe("exact-out (Swapr ExactOutputSingleParams ABI)", () => {
+    /** exactOutputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160)) */
+    const EXACT_OUTPUT_SINGLE = "0xdb3e2198";
+
+    const OUTCOME_OUT = 100_000_000_000_000_000n; // 0.1 outcome
+    const SDAI_OUT = 100_000_000_000_000_000n; // 0.1 sDAI
+
+    it("exact-out sDAI→OUTCOME builds calldata the Swapr router accepts", async () => {
+      const z = await lens.quote({
+        tokenIn: GNOSIS_sDAI,
+        tokenOut: GNOSIS_OUTCOME,
+        amount: OUTCOME_OUT,
+        recipient: RECIPIENT,
+        exactOut: true,
+      });
+
+      expect(z.amountOut).toBe(OUTCOME_OUT);
+      expect(z.amountIn).toBeGreaterThan(0n);
+      expect(z.isTwoHop).toBe(false);
+      expect(z.target.toLowerCase()).toBe(fork.swapRouter.toLowerCase());
+      expect(z.data.slice(0, 10)).toBe(EXACT_OUTPUT_SINGLE);
+    });
+
+    it("exact-out OUTCOME→sDAI builds calldata the Swapr router accepts", async () => {
+      const z = await lens.quote({
+        tokenIn: GNOSIS_OUTCOME,
+        tokenOut: GNOSIS_sDAI,
+        amount: SDAI_OUT,
+        recipient: RECIPIENT,
+        exactOut: true,
+      });
+
+      expect(z.amountOut).toBe(SDAI_OUT);
+      expect(z.amountIn).toBeGreaterThan(0n);
+      expect(z.target.toLowerCase()).toBe(fork.swapRouter.toLowerCase());
+      expect(z.data.slice(0, 10)).toBe(EXACT_OUTPUT_SINGLE);
+    });
+  });
+
   describe("smoke WETH", () => {
     it("exact-in WETH→WXDAI still matches Swapr", async () => {
       const z = await lensQuoteSwapr(fork.publicClient, fork.lensQuoter, {

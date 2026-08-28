@@ -28,4 +28,4 @@ gnosis = "${GNOSIS_RPC_URL}"
 
 [etherscan]
 op = { key = "${OP_ETHERSCAN_API_KEY}", url = "https://api-optimistic.etherscan.io/api" }
-gnosis = { key = "${GNOSIS_ETHERSCAN_API_KEY}", url = "https://api.gnosisscan.io/api" }
+gnosis = { key = "${BLOCKSCOUT_API_KEY}", url = "https://gnosis.blockscout.com/api?", chain = 100 }
