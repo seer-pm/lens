@@ -1,10 +1,11 @@
 // Lens SDK — client
 
-import { parseAbi, isAddressEqual, zeroAddress } from "viem";
+import { encodeFunctionData, parseAbi, isAddressEqual, zeroAddress } from "viem";
 import type { PublicClient, Address, Abi } from "viem";
 import {
   CHAINS, GNOSIS_sDAI,
-  LENS_QUOTER_ABI,
+  GNOSIS_SDAI_SWAP_ROUTER, SDAI_SWAP_ROUTER_ABI,
+  AMM, LENS_QUOTER_ABI,
   AMM_NAMES,
   defaultDeadline,
   type ChainId,
@@ -24,10 +25,17 @@ const toQuoterAbi = (lines: readonly string[]): Abi =>
   parseAbi([QUOTE_STRUCT, ...lines.map((l) => l.split(QUOTE_TUPLE).join("Quote"))]);
 
 const quoterAbi = toQuoterAbi(LENS_QUOTER_ABI);
+const sDaiSwapRouterAbi = parseAbi(SDAI_SWAP_ROUTER_ABI);
+const sDaiVaultAbi = parseAbi([
+  "function previewDeposit(uint256 assets) view returns (uint256)",
+  "function previewMint(uint256 shares) view returns (uint256)",
+  "function previewRedeem(uint256 shares) view returns (uint256)",
+  "function previewWithdraw(uint256 assets) view returns (uint256)",
+]);
 
 export {
   ETH, GNOSIS_sDAI, AMM, AMM_NAMES,
-  CHAINS,
+  CHAINS, GNOSIS_SDAI_SWAP_ROUTER, SDAI_SWAP_ROUTER_ABI,
   LENS_QUOTER_ABI, defaultDeadline,
   InsufficientLiquidityError,
   SwapRevertsError,
@@ -90,6 +98,12 @@ function involvesNativeOrWnative(
   );
 }
 
+/** Mirrors `SlippageLib.limit` in LensQuoter: ceil max-in for exactOut, floor min-out for exactIn. */
+function slippageLimit(exactOut: boolean, quoted: bigint, bps: number): bigint {
+  const b = BigInt(bps);
+  return exactOut ? (quoted * (10_000n + b) + 9_999n) / 10_000n : (quoted * (10_000n - b)) / 10_000n;
+}
+
 /**
  * Lens SDK client: quotes best routes via the unified on-chain LensQuoter
  * and builds ready-to-send txs for official DEX routers.
@@ -100,19 +114,152 @@ export class Lens {
   private lensQuoter: Address;
   private wnative: Address;
   private quoterAbi: Abi;
+  private sDaiSwapRouter: Address;
 
   /**
    * @param client - viem public client for the target chain
    * @param chainId - chain id (`1` | `10` | `100` | `8453`)
    * @param lensQuoter - optional LensQuoter address; defaults to `CHAINS[chainId].lensQuoter`
+   * @param sDaiSwapRouter - optional Gnosis SDaiSwapRouter; defaults to `GNOSIS_SDAI_SWAP_ROUTER`
    */
-  constructor(client: PublicClient, chainId: ChainId, lensQuoter?: Address) {
+  constructor(
+    client: PublicClient,
+    chainId: ChainId,
+    lensQuoter?: Address,
+    sDaiSwapRouter?: Address,
+  ) {
     this.client = client;
     this.chainId = chainId;
     const chain = CHAINS[chainId];
     this.lensQuoter = lensQuoter ?? (chain.lensQuoter as Address);
     this.wnative = chain.wnative as Address;
     this.quoterAbi = quoterAbi;
+    this.sDaiSwapRouter = sDaiSwapRouter ?? GNOSIS_SDAI_SWAP_ROUTER;
+  }
+
+  private isNativeOrWnative(token: string): boolean {
+    return isAddressEqual(token as Address, zeroAddress) || isAddressEqual(token as Address, this.wnative);
+  }
+
+  /** sDAI vault preview (`previewDeposit` etc.); vault rates are exact, not pool quotes. */
+  private async previewVault(
+    functionName: "previewDeposit" | "previewMint" | "previewRedeem" | "previewWithdraw",
+    amount: bigint,
+  ): Promise<bigint> {
+    return this.client.readContract({
+      address: GNOSIS_sDAI,
+      abi: sDaiVaultAbi,
+      functionName,
+      args: [amount],
+    }) as Promise<bigint>;
+  }
+
+  /** Single-hop Swapr quote; the SDaiSwapRouter only swaps on Swapr. */
+  private async quoteSwapr(
+    exactOut: boolean,
+    tokenIn: string,
+    tokenOut: string,
+    amount: bigint,
+  ): Promise<QuoteStruct> {
+    const [best] = await this.client.readContract({
+      address: this.lensQuoter,
+      abi: this.quoterAbi,
+      functionName: "buildBestSwap",
+      args: [
+        this.lensQuoter, exactOut,
+        tokenIn as Address, tokenOut as Address,
+        amount, 0n, defaultDeadline(),
+        0, 0, zeroAddress,
+      ],
+    }) as BuildBestSwapResult;
+    if (best.source !== AMM.SWAPR_V3) throw new Error("No Swapr route for sDAI leg");
+    return best;
+  }
+
+  /**
+   * Gnosis xDAI/WXDAI ↔ ERC20 through the sDAI vault and the SDaiSwapRouter. The vault converts
+   * at its share price, so the only priced leg is sDAI ↔ ERC20 on Swapr, and `slippageBps`
+   * applies once to the final min-out / max-in.
+   */
+  private async viaSavingsVault(params: {
+    recipient: string;
+    exactOut: boolean;
+    tokenIn: string;
+    tokenOut: string;
+    amount: bigint;
+    slippageBps: number;
+    deadline: bigint;
+  }): Promise<{ result: QuoteResult; pullAmount: bigint }> {
+    const { recipient, exactOut, tokenIn, tokenOut, amount, slippageBps, deadline } = params;
+    const buy = this.isNativeOrWnative(tokenIn);
+    const collateral = (buy ? tokenIn : tokenOut) as Address;
+    const token = (buy ? tokenOut : tokenIn) as Address;
+    const sendsNative = buy && isAddressEqual(collateral, zeroAddress);
+
+    let amountIn: bigint;
+    let amountOut: bigint;
+    let data: `0x${string}`;
+    let msgValue = 0n;
+    // What the router pulls up front: the slippage-padded max on exact-out.
+    let pullAmount: bigint;
+
+    if (buy && !exactOut) {
+      const shares = await this.previewVault("previewDeposit", amount);
+      amountIn = amount;
+      amountOut = (await this.quoteSwapr(false, GNOSIS_sDAI, token, shares)).amountOut;
+      data = encodeFunctionData({
+        abi: sDaiSwapRouterAbi,
+        functionName: "buyExactIn",
+        args: [collateral, amountIn, token, slippageLimit(false, amountOut, slippageBps), recipient as Address, deadline],
+      });
+      pullAmount = amountIn;
+      if (sendsNative) msgValue = amountIn;
+    } else if (buy) {
+      const shares = (await this.quoteSwapr(true, GNOSIS_sDAI, token, amount)).amountIn;
+      amountIn = await this.previewVault("previewMint", shares);
+      amountOut = amount;
+      const amountInMax = slippageLimit(true, amountIn, slippageBps);
+      data = encodeFunctionData({
+        abi: sDaiSwapRouterAbi,
+        functionName: "buyExactOut",
+        args: [collateral, amountInMax, token, amountOut, recipient as Address, deadline],
+      });
+      pullAmount = amountInMax;
+      if (sendsNative) msgValue = amountInMax;
+    } else if (!exactOut) {
+      const shares = (await this.quoteSwapr(false, token, GNOSIS_sDAI, amount)).amountOut;
+      amountIn = amount;
+      amountOut = await this.previewVault("previewRedeem", shares);
+      data = encodeFunctionData({
+        abi: sDaiSwapRouterAbi,
+        functionName: "sellExactIn",
+        args: [token, amountIn, collateral, slippageLimit(false, amountOut, slippageBps), recipient as Address, deadline],
+      });
+      pullAmount = amountIn;
+    } else {
+      const shares = await this.previewVault("previewWithdraw", amount);
+      amountIn = (await this.quoteSwapr(true, token, GNOSIS_sDAI, shares)).amountIn;
+      amountOut = amount;
+      pullAmount = slippageLimit(true, amountIn, slippageBps);
+      data = encodeFunctionData({
+        abi: sDaiSwapRouterAbi,
+        functionName: "sellExactOut",
+        args: [token, pullAmount, collateral, amountOut, recipient as Address, deadline],
+      });
+    }
+
+    const swapr = AMM_NAMES[AMM.SWAPR_V3];
+    const result: QuoteResult = {
+      amountIn,
+      amountOut,
+      target: this.sDaiSwapRouter,
+      data,
+      msgValue,
+      isTwoHop: true,
+      sourceA: buy ? "sDAI vault" : swapr,
+      sourceB: buy ? swapr : "sDAI vault",
+    };
+    return { result, pullAmount };
   }
 
   /**
@@ -184,6 +331,8 @@ export class Lens {
     };
 
     let result: QuoteResult;
+    // Token amount the gas guard funds the simulated sender with.
+    let simulatedAmountIn: bigint | undefined;
 
     // Caller forced a mid token: skip native/ERC20 cascade.
     if (intermediate) {
@@ -192,8 +341,16 @@ export class Lens {
       const useViaEth = involvesNativeOrWnative(tokenIn, tokenOut, this.wnative);
 
       if (useViaEth) {
-        // Gnosis (Seer): outcomes trade vs sDAI — skip ViaETH entirely.
-        if (this.chainId === 100) {
+        // Gnosis (Seer): outcomes trade vs sDAI — skip ViaETH entirely. Convert xDAI/WXDAI
+        // through the sDAI vault when the SDaiSwapRouter is deployed; the Swapr WXDAI/sDAI
+        // pool is too thin to route through.
+        const otherSide = this.isNativeOrWnative(tokenIn) ? tokenOut : tokenIn;
+        const useVault = !isAddressEqual(this.sDaiSwapRouter, zeroAddress)
+          && !this.isNativeOrWnative(otherSide)
+          && !isAddressEqual(otherSide as Address, GNOSIS_sDAI);
+        if (this.chainId === 100 && useVault) {
+          ({ result, pullAmount: simulatedAmountIn } = await this.viaSavingsVault(routeArgs));
+        } else if (this.chainId === 100) {
           result = mapViaResult(await this.viaToken({ ...routeArgs, mid: GNOSIS_sDAI }));
         } else {
           // Other chains: single-hop ViaETH (router wrap/unwrap).
@@ -237,12 +394,19 @@ export class Lens {
       }
     }
 
-    await assertSwapExecutable(this.client, {
-      account: recipient as Address,
-      tokenIn,
-      amountIn: result.amountIn,
-      result,
-    });
+    // The SDaiSwapRouter rejects recipient 0, so a quote without an account (Seer passes 0
+    // when no wallet is connected) can't be simulated. Its calldata isn't sendable either;
+    // callers rebuild it for the real recipient before signing.
+    const unsendableVaultQuote = simulatedAmountIn !== undefined
+      && isAddressEqual(recipient as Address, zeroAddress);
+    if (!unsendableVaultQuote) {
+      await assertSwapExecutable(this.client, {
+        account: recipient as Address,
+        tokenIn,
+        amountIn: simulatedAmountIn ?? result.amountIn,
+        result,
+      });
+    }
 
     return result;
   }
