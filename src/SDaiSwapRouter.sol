@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.33;
 
-import {SafeTransferLib} from "solady/utils/SafeTransferLib.sol";
-import {ReentrancyGuardTransient} from "solady/utils/ReentrancyGuardTransient.sol";
 import {IAlgebraSwapRouter} from "./LensQuoter.sol";
+
+interface IERC20 {
+    function balanceOf(address account) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount) external returns (bool);
+    function approve(address spender, uint256 amount) external returns (bool);
+}
 
 interface IWXDAI {
     function deposit() external payable;
@@ -21,41 +26,32 @@ interface ISavingsVault {
 
 /// @title SDaiSwapRouter
 /// @notice Gnosis router for Seer markets that trade against sDAI. Converts xDAI / WXDAI to and
-///         from sDAI through the sDAI ERC-4626 vault (at its share price, no pool), and swaps sDAI to and
-///         from the outcome token on Swapr (Algebra) in the same transaction.
+///         from sDAI through the sDAI ERC-4626 vault (at its share price, no pool), and swaps
+///         sDAI to and from the outcome token on Swapr (Algebra) in the same transaction.
 ///
 ///         The Swapr WXDAI/sDAI pool is thin, so routing the conversion through it gives bad
 ///         prices and can need more gas than a block holds; the vault has neither problem.
 ///
-/// @dev    - `collateral` is `address(0)` for native xDAI or `WXDAI`; anything else reverts.
+/// @dev    - Built only for WXDAI, sDAI, and Seer's wrapped outcome tokens: standard ERC-20s
+///           that revert on failure (so return values are not checked), charge no transfer
+///           fees, and have no transfer hooks. Other tokens are out of scope.
+///         - `collateral` is `address(0)` for native xDAI or `WXDAI`; anything else reverts.
 ///         - Tokens are only ever pulled from `msg.sender`; refunds go back to `msg.sender`.
-///         - Only standard ERC-20 outcome tokens are supported, such as Seer's wrapped outcomes.
-///           Fee-on-transfer, rebasing, or otherwise nonstandard tokens are out of scope: the
-///           balance checks below catch some of them but do not make them safe. For example, a
-///           sender-side fee, a tax on refunds, or a `balanceOf` that fails (read as 0) can
-///           make the reported amounts differ from what the user actually paid or received.
-///         - Amounts are checked against this call's balance changes: exact-in swaps must
-///           consume their whole input (Algebra stops early when a pool runs out of liquidity),
-///           pulled tokens must arrive in full, and buy minimums and exact outputs are checked
-///           against the recipient's net balance gain.
-///         - The only external calls are to the immutable WXDAI, sDAI vault, and Swapr router,
-///           plus `balanceOf` / `transferFrom` / `transfer` / `approve` on the caller-chosen
-///           outcome token.
-///         - No owner and no custodial accounting. Each call works only with the tokens it
+///         - Exact-in swaps must consume their whole input: Algebra stops early when a pool runs
+///           out of liquidity, and since the input was pulled up front, the rest would be
+///           stranded here. Exact-out swaps are full-fill by Swapr's own check.
+///         - No owner, no storage, no reentrancy guard. Each call works only with the tokens it
 ///           brings in and returns the router to the balances it started with, so the standing
 ///           approvals to the vault and router guard nothing. Tokens sent here directly stay
-///           here; no call pays them out. The only storage write is Solady's reentrancy guard,
-///           which uses a storage slot instead of transient storage outside mainnet.
-contract SDaiSwapRouter is ReentrancyGuardTransient {
-    using SafeTransferLib for address;
-
+///           here; no call pays them out.
+contract SDaiSwapRouter {
     error InvalidCollateral();
     error InvalidMsgValue();
     error InsufficientOutput();
     error InvalidRecipient();
+    error NativeTransferFailed();
     error OnlyWXDAI();
     error PartialFill();
-    error TransferMismatch();
 
     address public immutable WXDAI;
     address public immutable SDAI;
@@ -66,8 +62,8 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
         WXDAI = wxdai;
         SDAI = sdai;
         SWAPR_ROUTER = swaprRouter;
-        wxdai.safeApprove(sdai, type(uint256).max);
-        sdai.safeApprove(swaprRouter, type(uint256).max);
+        IERC20(wxdai).approve(sdai, type(uint256).max);
+        IERC20(sdai).approve(swaprRouter, type(uint256).max);
     }
 
     /// @dev Only WXDAI.withdraw sends xDAI here. WXDAI forwards 2300 gas, so keep this minimal.
@@ -88,13 +84,12 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
         uint256 amountOutMin,
         address recipient,
         uint256 deadline
-    ) external payable nonReentrant returns (uint256 amountOut) {
+    ) external payable returns (uint256 amountOut) {
         _checkRecipient(recipient);
         _pullCollateral(collateral, amountIn);
-        uint256 sdaiBefore = SDAI.balanceOf(address(this));
+        uint256 sdaiBefore = IERC20(SDAI).balanceOf(address(this));
         uint256 shares = ISavingsVault(SDAI).deposit(amountIn, address(this));
-        uint256 outBefore = tokenOut.balanceOf(recipient);
-        IAlgebraSwapRouter(SWAPR_ROUTER)
+        amountOut = IAlgebraSwapRouter(SWAPR_ROUTER)
             .exactInputSingle(
                 IAlgebraSwapRouter.ExactInputSingleParams({
                     tokenIn: SDAI,
@@ -102,13 +97,11 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
                     recipient: recipient,
                     deadline: deadline,
                     amountIn: shares,
-                    amountOutMinimum: 0,
+                    amountOutMinimum: amountOutMin,
                     limitSqrtPrice: 0
                 })
             );
-        if (SDAI.balanceOf(address(this)) != sdaiBefore) revert PartialFill();
-        amountOut = tokenOut.balanceOf(recipient) - outBefore;
-        if (amountOut < amountOutMin) revert InsufficientOutput();
+        if (IERC20(SDAI).balanceOf(address(this)) != sdaiBefore) revert PartialFill();
     }
 
     /// @notice Sends exactly `amountOut` tokenOut to `recipient`, spending at most `amountInMax`
@@ -120,11 +113,10 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
         uint256 amountOut,
         address recipient,
         uint256 deadline
-    ) external payable nonReentrant returns (uint256 amountIn) {
+    ) external payable returns (uint256 amountIn) {
         _checkRecipient(recipient);
         _pullCollateral(collateral, amountInMax);
         uint256 shares = ISavingsVault(SDAI).deposit(amountInMax, address(this));
-        uint256 outBefore = tokenOut.balanceOf(recipient);
         uint256 sharesUsed = IAlgebraSwapRouter(SWAPR_ROUTER)
             .exactOutputSingle(
                 IAlgebraSwapRouter.ExactOutputSingleParams({
@@ -138,7 +130,6 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
                     limitSqrtPrice: 0
                 })
             );
-        if (tokenOut.balanceOf(recipient) - outBefore < amountOut) revert InsufficientOutput();
         uint256 refund;
         if (shares > sharesUsed) {
             refund = ISavingsVault(SDAI).redeem(shares - sharesUsed, address(this), address(this));
@@ -160,11 +151,12 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
         uint256 amountOutMin,
         address recipient,
         uint256 deadline
-    ) external nonReentrant returns (uint256 amountOut) {
+    ) external returns (uint256 amountOut) {
         _checkCollateral(collateral);
         _checkRecipient(recipient);
-        uint256 inBefore = _pullExact(tokenIn, amountIn);
-        tokenIn.safeApprove(SWAPR_ROUTER, amountIn);
+        uint256 inBefore = IERC20(tokenIn).balanceOf(address(this));
+        IERC20(tokenIn).transferFrom(msg.sender, address(this), amountIn);
+        IERC20(tokenIn).approve(SWAPR_ROUTER, amountIn);
         uint256 shares = IAlgebraSwapRouter(SWAPR_ROUTER)
             .exactInputSingle(
                 IAlgebraSwapRouter.ExactInputSingleParams({
@@ -177,7 +169,7 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
                     limitSqrtPrice: 0
                 })
             );
-        if (tokenIn.balanceOf(address(this)) != inBefore) revert PartialFill();
+        if (IERC20(tokenIn).balanceOf(address(this)) != inBefore) revert PartialFill();
         amountOut = ISavingsVault(SDAI).redeem(shares, address(this), address(this));
         if (amountOut < amountOutMin) revert InsufficientOutput();
         _pushCollateral(collateral, recipient, amountOut);
@@ -193,11 +185,12 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
         uint256 amountOut,
         address recipient,
         uint256 deadline
-    ) external nonReentrant returns (uint256 amountIn) {
+    ) external returns (uint256 amountIn) {
         _checkCollateral(collateral);
         _checkRecipient(recipient);
-        uint256 inBefore = _pullExact(tokenIn, amountInMax);
-        tokenIn.safeApprove(SWAPR_ROUTER, amountInMax);
+        uint256 inBefore = IERC20(tokenIn).balanceOf(address(this));
+        IERC20(tokenIn).transferFrom(msg.sender, address(this), amountInMax);
+        IERC20(tokenIn).approve(SWAPR_ROUTER, amountInMax);
         uint256 shares = ISavingsVault(SDAI).previewWithdraw(amountOut);
         amountIn = IAlgebraSwapRouter(SWAPR_ROUTER)
             .exactOutputSingle(
@@ -213,19 +206,19 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
                 })
             );
         if (amountInMax > amountIn) {
-            tokenIn.safeApprove(SWAPR_ROUTER, 0);
-            tokenIn.safeTransfer(msg.sender, amountInMax - amountIn);
+            IERC20(tokenIn).approve(SWAPR_ROUTER, 0);
+            IERC20(tokenIn).transfer(msg.sender, amountInMax - amountIn);
         }
         // Swapr pays WXDAI from its own xDAI when it holds some, so its reported input can
         // differ from what left here; anything left over would be stranded.
-        if (tokenIn.balanceOf(address(this)) != inBefore) revert PartialFill();
+        if (IERC20(tokenIn).balanceOf(address(this)) != inBefore) revert PartialFill();
         uint256 assets = ISavingsVault(SDAI).redeem(shares, address(this), address(this));
         if (assets < amountOut) revert InsufficientOutput();
         _pushCollateral(collateral, recipient, assets);
     }
 
     // ══════════════════════════════════════════════════════════════════════════
-    // Collateral helpers
+    // Helpers
     // ══════════════════════════════════════════════════════════════════════════
 
     function _checkCollateral(address collateral) internal view {
@@ -237,15 +230,6 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
         if (recipient == address(0) || recipient == address(this)) revert InvalidRecipient();
     }
 
-    /// @dev Pulls `amount` of `token` from msg.sender and requires all of it to arrive, so a
-    ///      taxed transfer can't be topped up from tokens someone else left here. Returns the
-    ///      balance before the pull, which the swap must bring this contract back to.
-    function _pullExact(address token, uint256 amount) internal returns (uint256 balanceBefore) {
-        balanceBefore = token.balanceOf(address(this));
-        token.safeTransferFrom(msg.sender, address(this), amount);
-        if (token.balanceOf(address(this)) != balanceBefore + amount) revert TransferMismatch();
-    }
-
     /// @dev Leaves `amount` WXDAI in this contract, taken from msg.value or from msg.sender.
     function _pullCollateral(address collateral, uint256 amount) internal {
         _checkCollateral(collateral);
@@ -254,7 +238,7 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
             IWXDAI(WXDAI).deposit{value: amount}();
         } else {
             if (msg.value != 0) revert InvalidMsgValue();
-            WXDAI.safeTransferFrom(msg.sender, address(this), amount);
+            IERC20(WXDAI).transferFrom(msg.sender, address(this), amount);
         }
     }
 
@@ -262,9 +246,10 @@ contract SDaiSwapRouter is ReentrancyGuardTransient {
     function _pushCollateral(address collateral, address to, uint256 amount) internal {
         if (collateral == address(0)) {
             IWXDAI(WXDAI).withdraw(amount);
-            to.safeTransferETH(amount);
+            (bool ok,) = to.call{value: amount}("");
+            if (!ok) revert NativeTransferFailed();
         } else {
-            WXDAI.safeTransfer(to, amount);
+            IERC20(WXDAI).transfer(to, amount);
         }
     }
 }
