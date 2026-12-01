@@ -69,10 +69,10 @@ export const GNOSIS_sDAI = "0xaf204776c7245bF4147c2612BF6e5972Ee483701" as const
 
 /**
  * Gnosis SDaiSwapRouter (`src/SDaiSwapRouter.sol`): xDAI/WXDAI ↔ sDAI through the sDAI vault,
- * sDAI ↔ outcome on Swapr, in one call. Zero until deployed; while zero, native/WXDAI routes
- * keep using `buildBestSwapViaToken(sDAI)`.
+ * sDAI ↔ outcome on Swapr, in one call. Set to zero to fall back to
+ * `buildBestSwapViaToken(sDAI)` for native/WXDAI routes.
  */
-export const GNOSIS_SDAI_SWAP_ROUTER = "0x0000000000000000000000000000000000000000" as const;
+export const GNOSIS_SDAI_SWAP_ROUTER = "0x6037005a4aE6781758209A5E5CfF400C92630e4C" as const;
 
 export const SDAI_SWAP_ROUTER_ABI = [
   "function buyExactIn(address collateral, uint256 amountIn, address tokenOut, uint256 amountOutMin, address recipient, uint256 deadline) payable returns (uint256 amountOut)",

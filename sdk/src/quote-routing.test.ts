@@ -276,7 +276,7 @@ describe("quote native / WNATIVE ↔ ERC20 (non-Gnosis)", () => {
   });
 });
 
-describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
+describe("quote native / WXDAI ↔ ERC20 (Gnosis, SDaiSwapRouter disabled)", () => {
   it("uses ViaToken(sDAI) directly for xDAI ↔ ERC20 (no ViaETH)", async () => {
     const hop1 = { source: 3, feeBps: 30n, amountIn: 10n, amountOut: 9n };
     const hop2 = { source: 3, feeBps: 30n, amountIn: 9n, amountOut: 8n };
@@ -296,7 +296,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       viaToken,
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     const result = await lens.quote({
       tokenIn: ETH,
       tokenOut: TOKEN_B,
@@ -327,7 +327,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       viaToken,
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     const result = await lens.quote({
       tokenIn: GNOSIS_WXDAI,
       tokenOut: TOKEN_B,
@@ -354,7 +354,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       viaToken,
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     const result = await lens.quote({
       tokenIn: ETH,
       tokenOut: SDAI,
@@ -381,7 +381,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       },
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     await expect(
       lens.quote({
         tokenIn: ETH,
