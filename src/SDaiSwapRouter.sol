@@ -225,9 +225,12 @@ contract SDaiSwapRouter {
         if (collateral != address(0) && collateral != WXDAI) revert InvalidCollateral();
     }
 
-    /// @dev Zero would burn native proceeds; this contract would lock them.
+    /// @dev Zero would burn native proceeds; this contract would lock them; WXDAI would treat
+    ///      native proceeds as a deposit credited to this contract.
     function _checkRecipient(address recipient) internal view {
-        if (recipient == address(0) || recipient == address(this)) revert InvalidRecipient();
+        if (recipient == address(0) || recipient == address(this) || recipient == WXDAI) {
+            revert InvalidRecipient();
+        }
     }
 
     /// @dev Leaves `amount` WXDAI in this contract, taken from msg.value or from msg.sender.
@@ -243,6 +246,8 @@ contract SDaiSwapRouter {
     }
 
     /// @dev Sends `amount` WXDAI held here to `to`, unwrapped to xDAI when collateral is native.
+    ///      Native sends hand control to `to`, which can call back in: keep every call to this
+    ///      the last step of its function, after all balance checks.
     function _pushCollateral(address collateral, address to, uint256 amount) internal {
         if (collateral == address(0)) {
             IWXDAI(WXDAI).withdraw(amount);

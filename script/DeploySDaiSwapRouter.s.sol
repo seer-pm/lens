@@ -5,6 +5,10 @@ import {Script, console2} from "forge-std/Script.sol";
 import {ChainConfig} from "./ChainConfig.sol";
 import {SDaiSwapRouter} from "../src/SDaiSwapRouter.sol";
 
+interface IAllowance {
+    function allowance(address owner, address spender) external view returns (uint256);
+}
+
 /// @notice Deploy SDaiSwapRouter on Gnosis.
 ///
 ///   forge script script/DeploySDaiSwapRouter.s.sol:DeploySDaiSwapRouter --rpc-url gnosis --account seer-deployer --broadcast -vvvv --verify
@@ -23,9 +27,15 @@ contract DeploySDaiSwapRouter is Script {
         router = new SDaiSwapRouter(d.wnative, SDAI, d.swaprSwapRouter);
         vm.stopBroadcast();
 
-        require(router.WXDAI() == d.wnative, "WXDAI mismatch");
-        require(router.SDAI() == SDAI, "sDAI mismatch");
-        require(router.SWAPR_ROUTER() == d.swaprSwapRouter, "Swapr router mismatch");
+        // The constructor doesn't check its approvals' return values; check what they left.
+        require(
+            IAllowance(d.wnative).allowance(address(router), SDAI) == type(uint256).max,
+            "WXDAI -> sDAI allowance"
+        );
+        require(
+            IAllowance(SDAI).allowance(address(router), d.swaprSwapRouter) == type(uint256).max,
+            "sDAI -> Swapr allowance"
+        );
 
         console2.log("SDaiSwapRouter:", address(router));
         console2.log("WXDAI:         ", router.WXDAI());

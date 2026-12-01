@@ -289,9 +289,13 @@ contract SDaiSwapRouterGnosisTest is Test {
 
     /// Max-in caps what Swapr may pull: it can't take more sDAI than the deposit produced.
     function test_buyExactOut_revertsAboveMaxIn() public {
+        // sDAI already in the router could pay the swap; the cap must still stop it.
+        deal(SDAI, address(router), 1 ether);
         vm.prank(USER);
-        vm.expectRevert(bytes("STF"));
-        router.buyExactOut{value: 1}(address(0), 1, OUTCOME, 10 ether, USER, deadline);
+        vm.expectRevert(bytes("Too much requested"));
+        router.buyExactOut{value: 0.01 ether}(
+            address(0), 0.01 ether, OUTCOME, 10 ether, USER, deadline
+        );
     }
 
     // ── Safety ──
@@ -328,6 +332,8 @@ contract SDaiSwapRouterGnosisTest is Test {
         vm.startPrank(USER);
         vm.expectRevert(SDaiSwapRouter.InvalidRecipient.selector);
         router.sellExactIn(OUTCOME, 1 ether, address(0), 0, address(0), deadline);
+        vm.expectRevert(SDaiSwapRouter.InvalidRecipient.selector);
+        router.sellExactIn(OUTCOME, 1 ether, address(0), 0, WXDAI, deadline);
         vm.expectRevert(SDaiSwapRouter.InvalidRecipient.selector);
         router.buyExactIn{value: 1 ether}(
             address(0), 1 ether, OUTCOME, 0, address(router), deadline
