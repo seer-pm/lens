@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { decodeFunctionData, parseAbi, zeroAddress } from "viem";
-import type { PublicClient } from "viem";
+import type { Address, PublicClient } from "viem";
 import {
   Lens,
   GNOSIS_sDAI,
@@ -14,6 +14,7 @@ import {
   assertSwapExecutable,
   erc20AllowanceSlot,
   erc20BalanceSlot,
+  erc20SpendOverride,
   GAS_LIMIT_BPS,
 } from "./gasGuard.js";
 
@@ -788,6 +789,19 @@ describe("assertSwapExecutable", () => {
     const bal = erc20BalanceSlot("0xd6a2a456B48836f38ACE550C59c421CA24f1681A");
     expect(bal).toBe(
       "0x347b3de84698c21cd517cbf53bb0cba9073a415c87ebea176822b883a4537d08",
+    );
+  });
+
+  it("spend override also covers the WETH9 layout of WXDAI and Seer outcomes", () => {
+    // Slots read on Gnosis: WXDAI.balanceOf(sDAI) and WXDAI.allowance(SDaiSwapRouter, sDAI).
+    const ROUTER = "0x6037005a4aE6781758209A5E5CfF400C92630e4C";
+    const slots = (owner: Address, spender: Address) =>
+      erc20SpendOverride(GNOSIS_WXDAI, owner, spender, 5n).stateDiff!.map((d) => d.slot);
+    expect(slots(SDAI, ROUTER)).toContain(
+      "0x47a19d7457eadde1e11791ee9e59b4f24b02d358e262933dd2f335578382e239",
+    );
+    expect(slots(ROUTER, SDAI)).toContain(
+      "0x01fe45e9ffbb76761f943daa65a225b86bf8e49c4e6cc1f8031ecb30908b3ba6",
     );
   });
 });

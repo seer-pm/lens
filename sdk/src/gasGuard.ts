@@ -19,23 +19,28 @@ import type { QuoteResult } from "./index.js";
 export const GAS_LIMIT_BPS = 9000n;
 
 /**
- * OpenZeppelin ERC20 layout: `balanceOf` at mapping slot 0, `allowance` at 1.
- * Covers sDAI and most Seer collateral / outcome tokens.
+ * `[balanceOf, allowance]` mapping slots of the ERC20 layouts the guard overrides:
+ * - `[0, 1]` OpenZeppelin ERC20 (sDAI, sUSDS).
+ * - `[3, 4]` WETH9 (WXDAI) and Seer's wrapped outcome tokens, which keep name, symbol
+ *   and decimals in slots 0–2.
+ * Writing both is harmless in a simulation: the unused slots are never read.
  */
-export function erc20BalanceSlot(owner: Address): Hex {
+export const ERC20_LAYOUTS = [[0n, 1n], [3n, 4n]] as const;
+
+export function erc20BalanceSlot(owner: Address, mappingSlot = 0n): Hex {
   return keccak256(
     encodeAbiParameters(
       [{ type: "address" }, { type: "uint256" }],
-      [owner, 0n],
+      [owner, mappingSlot],
     ),
   );
 }
 
-export function erc20AllowanceSlot(owner: Address, spender: Address): Hex {
+export function erc20AllowanceSlot(owner: Address, spender: Address, mappingSlot = 1n): Hex {
   const inner = keccak256(
     encodeAbiParameters(
       [{ type: "address" }, { type: "uint256" }],
-      [owner, 1n],
+      [owner, mappingSlot],
     ),
   );
   return keccak256(
@@ -53,16 +58,14 @@ export function erc20SpendOverride(
   spender: Address,
   amount: bigint,
 ): StateOverride[number] {
-  const bal = amount > 0n ? amount : 1n;
+  const bal = numberToHex(amount > 0n ? amount : 1n, { size: 32 });
+  const max = numberToHex(maxUint256, { size: 32 });
   return {
     address: token,
-    stateDiff: [
-      { slot: erc20BalanceSlot(owner), value: numberToHex(bal, { size: 32 }) },
-      {
-        slot: erc20AllowanceSlot(owner, spender),
-        value: numberToHex(maxUint256, { size: 32 }),
-      },
-    ],
+    stateDiff: ERC20_LAYOUTS.flatMap(([balanceSlot, allowanceSlot]) => [
+      { slot: erc20BalanceSlot(owner, balanceSlot), value: bal },
+      { slot: erc20AllowanceSlot(owner, spender, allowanceSlot), value: max },
+    ]),
   };
 }
 
@@ -147,8 +150,8 @@ async function readWord(
 /**
  * Confirms the overrides that make the swap payable actually took effect.
  *
- * `erc20SpendOverride` guesses the OpenZeppelin storage layout (balances in slot 0,
- * allowances in slot 1). For a token that lays its storage out differently the
+ * `erc20SpendOverride` guesses the storage layout (see `ERC20_LAYOUTS`). For a token
+ * that lays its storage out differently the
  * injected balance/allowance never lands, and the swap then reverts for reasons that
  * have nothing to do with the router — so we must not blame the calldata.
  */
