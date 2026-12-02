@@ -44,12 +44,23 @@ After broadcast, update `CHAINS.lensQuoter` in [`sdk/src/index.ts`](sdk/src/inde
 
 Constructor args come from [`script/ChainConfig.sol`](script/ChainConfig.sol).
 
+### SDaiSwapRouter (Gnosis)
+
+[`src/SDaiSwapRouter.sol`](src/SDaiSwapRouter.sol) converts xDAI/WXDAI ↔ sDAI through the sDAI vault and swaps sDAI ↔ outcome on Swapr in one call, avoiding the thin Swapr WXDAI/sDAI pool.
+
+```bash
+forge script script/DeploySDaiSwapRouter.s.sol:DeploySDaiSwapRouter --rpc-url gnosis --account seer-deployer --broadcast -vvvv --verify
+```
+
+After broadcast, set `GNOSIS_SDAI_SWAP_ROUTER` in [`sdk/src/index.ts`](sdk/src/index.ts) and rebuild the SDK. Until then the SDK keeps the ViaToken(sDAI) route.
+
 ## Tests
 
 ```bash
 forge test --match-contract LensQuoterV4QuoterDelegationTest
 forge test --match-contract LensQuoterGnosisTest -j1
 forge test --match-contract LensQuoterOPTest -j1
+forge test --match-contract SDaiSwapRouterGnosisTest -j1
 ```
 
 ## SDK

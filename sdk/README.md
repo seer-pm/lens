@@ -59,6 +59,8 @@ const quote = await lens.quote({
 
 Requires a LensQuoter that exposes `buildBestSwapViaToken`.
 
+Native/WXDAI ↔ outcome trades (anything but ↔ sDAI) go through the `SDaiSwapRouter` (`GNOSIS_SDAI_SWAP_ROUTER`, 0x6037005a4aE6781758209A5E5CfF400C92630e4C) instead: xDAI/WXDAI ↔ sDAI through the sDAI vault, sDAI ↔ outcome on Swapr, in one call to `quote.target`. Exact-out trades pull the slippage-padded maximum up front and refund the rest, so approve `target` for that maximum (`limit(true, amountIn, slippageBps)`), not for `amountIn`. A quote with `recipient` set to the zero address is a preview: it is not simulated, and its calldata reverts, so quote again with the real recipient before sending.
+
 ### Constants Only
 
 ```typescript

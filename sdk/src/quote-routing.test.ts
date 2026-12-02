@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { decodeFunctionData, parseAbi, zeroAddress } from "viem";
 import type { PublicClient } from "viem";
 import {
   Lens,
@@ -7,6 +8,7 @@ import {
   CHAINS,
   InsufficientLiquidityError,
   SwapRevertsError,
+  SDAI_SWAP_ROUTER_ABI,
 } from "./client.js";
 import {
   assertSwapExecutable,
@@ -46,6 +48,7 @@ function mockClient(handlers: {
   viaEth?: () => Promise<unknown>;
   viaToken?: (args: unknown[]) => Promise<unknown>;
   buildBestSwap?: (args: unknown[]) => Promise<unknown>;
+  vault?: (functionName: string, amount: bigint) => bigint;
   getBlock?: () => Promise<{ gasLimit: bigint }>;
   call?: (args: unknown) => Promise<unknown>;
   estimateGas?: (args: unknown) => Promise<bigint>;
@@ -70,6 +73,10 @@ function mockClient(handlers: {
       if (functionName === "buildBestSwap") {
         if (!handlers.buildBestSwap) throw new Error("unexpected buildBestSwap");
         return handlers.buildBestSwap(args ?? []);
+      }
+      if (functionName.startsWith("preview")) {
+        if (!handlers.vault) throw new Error(`unexpected ${functionName}`);
+        return handlers.vault(functionName, (args ?? [])[0] as bigint);
       }
       throw new Error(`unexpected ${functionName}`);
     },
@@ -269,7 +276,7 @@ describe("quote native / WNATIVE ↔ ERC20 (non-Gnosis)", () => {
   });
 });
 
-describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
+describe("quote native / WXDAI ↔ ERC20 (Gnosis, SDaiSwapRouter disabled)", () => {
   it("uses ViaToken(sDAI) directly for xDAI ↔ ERC20 (no ViaETH)", async () => {
     const hop1 = { source: 3, feeBps: 30n, amountIn: 10n, amountOut: 9n };
     const hop2 = { source: 3, feeBps: 30n, amountIn: 9n, amountOut: 8n };
@@ -289,7 +296,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       viaToken,
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     const result = await lens.quote({
       tokenIn: ETH,
       tokenOut: TOKEN_B,
@@ -320,7 +327,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       viaToken,
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     const result = await lens.quote({
       tokenIn: GNOSIS_WXDAI,
       tokenOut: TOKEN_B,
@@ -347,7 +354,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       viaToken,
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     const result = await lens.quote({
       tokenIn: ETH,
       tokenOut: SDAI,
@@ -374,7 +381,7 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       },
     });
 
-    const lens = new Lens(client, 100);
+    const lens = new Lens(client, 100, undefined, zeroAddress);
     await expect(
       lens.quote({
         tokenIn: ETH,
@@ -384,6 +391,190 @@ describe("quote native / WXDAI ↔ ERC20 (Gnosis)", () => {
       }),
     ).rejects.toBe(viaTokenError);
     expect(viaEth).not.toHaveBeenCalled();
+  });
+});
+
+describe("quote native / WXDAI ↔ ERC20 via sDAI vault (Gnosis SDaiSwapRouter)", () => {
+  const ROUTER = "0x4444444444444444444444444444444444444444";
+  const routerAbi = parseAbi(SDAI_SWAP_ROUTER_ABI);
+  const DEADLINE = 1_900_000_000n;
+  const swapr = (amountIn: bigint, amountOut: bigint) =>
+    [{ source: 3, feeBps: 1n, amountIn, amountOut }, TARGET, "0xunused", 0n, 0n];
+  const decode = (data: string) =>
+    decodeFunctionData({ abi: routerAbi, data: data as `0x${string}` });
+  const noViaToken = vi.fn(async () => {
+    throw new Error("should not use the Swapr WXDAI/sDAI pool");
+  });
+
+  it("buys with xDAI exact-in: deposit quote, then sDAI → outcome", async () => {
+    const buildBestSwap = vi.fn(async (args: unknown[]) => {
+      // [to, exactOut, tokenIn, tokenOut, amount, ...]
+      expect(args.slice(1, 5)).toEqual([false, SDAI, TOKEN_B, 7_877n]);
+      return swapr(7_877n, 1_000_000n);
+    });
+    const client = mockClient({
+      viaToken: noViaToken,
+      buildBestSwap,
+      vault: (fn, amount) => {
+        expect([fn, amount]).toEqual(["previewDeposit", 10_000n]);
+        return 7_877n;
+      },
+    });
+
+    const lens = new Lens(client, 100, undefined, ROUTER);
+    const result = await lens.quote({
+      tokenIn: ETH,
+      tokenOut: TOKEN_B,
+      amount: 10_000n,
+      recipient: RECIPIENT,
+      slippageBps: 100,
+      deadline: DEADLINE,
+    });
+
+    expect(result).toMatchObject({
+      amountIn: 10_000n,
+      amountOut: 1_000_000n,
+      target: ROUTER,
+      msgValue: 10_000n,
+      isTwoHop: true,
+    });
+    expect(decode(result.data)).toEqual({
+      functionName: "buyExactIn",
+      args: [zeroAddress, 10_000n, TOKEN_B, 990_000n, RECIPIENT, DEADLINE],
+    });
+  });
+
+  it("buys with xDAI exact-out: sends the slippage-padded max as msg.value", async () => {
+    const client = mockClient({
+      viaToken: noViaToken,
+      buildBestSwap: async (args) => {
+        expect(args.slice(1, 5)).toEqual([true, SDAI, TOKEN_B, 500n]);
+        return swapr(3_000n, 500n);
+      },
+      vault: (fn, amount) => {
+        expect([fn, amount]).toEqual(["previewMint", 3_000n]);
+        return 3_809n;
+      },
+    });
+
+    const lens = new Lens(client, 100, undefined, ROUTER);
+    const result = await lens.quote({
+      tokenIn: ETH,
+      tokenOut: TOKEN_B,
+      amount: 500n,
+      exactOut: true,
+      recipient: RECIPIENT,
+      slippageBps: 100,
+      deadline: DEADLINE,
+    });
+
+    // ceil(3809 * 1.01) = 3848: the same max-in the Seer SDK derives from amountIn.
+    expect(result).toMatchObject({ amountIn: 3_809n, amountOut: 500n, msgValue: 3_848n });
+    expect(decode(result.data)).toEqual({
+      functionName: "buyExactOut",
+      args: [zeroAddress, 3_848n, TOKEN_B, 500n, RECIPIENT, DEADLINE],
+    });
+  });
+
+  it("sells to WXDAI exact-in: outcome → sDAI, then redeem quote", async () => {
+    const client = mockClient({
+      viaToken: noViaToken,
+      buildBestSwap: async (args) => {
+        expect(args.slice(1, 5)).toEqual([false, TOKEN_B, SDAI, 1_000n]);
+        return swapr(1_000n, 40n);
+      },
+      vault: (fn, amount) => {
+        expect([fn, amount]).toEqual(["previewRedeem", 40n]);
+        return 51n;
+      },
+    });
+
+    const lens = new Lens(client, 100, undefined, ROUTER);
+    const result = await lens.quote({
+      tokenIn: TOKEN_B,
+      tokenOut: GNOSIS_WXDAI,
+      amount: 1_000n,
+      recipient: RECIPIENT,
+      slippageBps: 100,
+      deadline: DEADLINE,
+    });
+
+    expect(result).toMatchObject({ amountIn: 1_000n, amountOut: 51n, msgValue: 0n });
+    expect(decode(result.data)).toEqual({
+      functionName: "sellExactIn",
+      args: [TOKEN_B, 1_000n, GNOSIS_WXDAI, 50n, RECIPIENT, DEADLINE],
+    });
+  });
+
+  it("sells to xDAI exact-out: withdraw quote sizes the sDAI the swap must produce", async () => {
+    const simulations: { stateOverride?: { address: string; stateDiff?: { value: string }[] }[] }[] = [];
+    const client = mockClient({
+      call: async (args) => {
+        simulations.push(args as (typeof simulations)[number]);
+        return { data: "0x" };
+      },
+      viaToken: noViaToken,
+      buildBestSwap: async (args) => {
+        expect(args.slice(1, 5)).toEqual([true, TOKEN_B, SDAI, 3_939n]);
+        return swapr(777n, 3_939n);
+      },
+      vault: (fn, amount) => {
+        expect([fn, amount]).toEqual(["previewWithdraw", 5_000n]);
+        return 3_939n;
+      },
+    });
+
+    const lens = new Lens(client, 100, undefined, ROUTER);
+    const result = await lens.quote({
+      tokenIn: TOKEN_B,
+      tokenOut: ETH,
+      amount: 5_000n,
+      exactOut: true,
+      recipient: RECIPIENT,
+      slippageBps: 100,
+      deadline: DEADLINE,
+    });
+
+    expect(result).toMatchObject({ amountIn: 777n, amountOut: 5_000n, msgValue: 0n });
+    expect(decode(result.data)).toEqual({
+      functionName: "sellExactOut",
+      args: [TOKEN_B, 785n, zeroAddress, 5_000n, RECIPIENT, DEADLINE],
+    });
+    // The router pulls the padded max up front, so the gas guard must fund that, not 777.
+    const tokenOverride = simulations[0]!.stateOverride!.find((o) => o.address === TOKEN_B)!;
+    expect(BigInt(tokenOverride.stateDiff![0]!.value)).toBe(785n);
+  });
+
+  it("quotes without an account: skips the simulation the router would reject", async () => {
+    const call = vi.fn(async () => ({ data: "0x" as const }));
+    const client = mockClient({
+      viaToken: noViaToken,
+      buildBestSwap: async () => swapr(7_877n, 1_000_000n),
+      vault: () => 7_877n,
+      call,
+    });
+    const lens = new Lens(client, 100, undefined, ROUTER);
+    const params = { tokenIn: ETH, tokenOut: TOKEN_B, amount: 10_000n };
+
+    const preview = await lens.quote({ ...params, recipient: zeroAddress });
+    expect(preview.amountOut).toBe(1_000_000n);
+    expect(call).not.toHaveBeenCalled();
+
+    // A real recipient is still simulated.
+    await lens.quote({ ...params, recipient: RECIPIENT });
+    expect(call).toHaveBeenCalled();
+  });
+
+  it("keeps ViaToken(sDAI) for xDAI ↔ sDAI", async () => {
+    const hop = { source: 3, feeBps: 30n, amountIn: 10n, amountOut: 9n };
+    const viaToken = vi.fn(async () => [hop, emptyB, TARGET, "0xsdai-single", 10n]);
+    const client = mockClient({ viaToken });
+
+    const lens = new Lens(client, 100, undefined, ROUTER);
+    const result = await lens.quote({ tokenIn: ETH, tokenOut: SDAI, amount: 10n, recipient: RECIPIENT });
+
+    expect(viaToken).toHaveBeenCalled();
+    expect(result.target).toBe(TARGET);
   });
 });
 
