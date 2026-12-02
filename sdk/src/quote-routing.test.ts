@@ -818,4 +818,29 @@ describe("quote gas guard integration", () => {
     ).rejects.toMatchObject({ code: "INSUFFICIENT_LIQUIDITY" });
     expect(calls).toBe(2);
   });
+
+  it("simulates a quote without a recipient from a nonzero sender", async () => {
+    // sDAI and other OpenZeppelin 5 tokens revert transfers from address(0).
+    const senders: string[] = [];
+    const client = mockClient({
+      buildBestSwap: async () => [bestQuote, TARGET, CALL_DATA, 1_990_000n, 0n],
+      call: async (args: unknown) => {
+        const { account } = args as { account?: string };
+        if (account !== undefined) senders.push(account);
+        return { data: "0x" };
+      },
+    });
+
+    const lens = new Lens(client, 100);
+    const result = await lens.quote({
+      tokenIn: SDAI,
+      tokenOut: TOKEN_B,
+      amount: 1_000_000n,
+      recipient: zeroAddress,
+    });
+
+    expect(result.amountOut).toBe(2_000_000n);
+    expect(senders.length).toBeGreaterThan(0);
+    expect(senders).not.toContain(zeroAddress);
+  });
 });

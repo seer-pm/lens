@@ -45,6 +45,9 @@ export { assertSwapExecutable } from "./gasGuard.js";
 
 const DEFAULT_SLIPPAGE = 50; // 0.5%
 
+/** Sender for simulating quotes that have no recipient; the gas guard funds it by override. */
+const PREVIEW_SENDER = "0x0000000000000000000000000000000000001111" as const;
+
 type QuoteStruct = { source: number; feeBps: bigint; amountIn: bigint; amountOut: bigint };
 type BestSwapResult = readonly [
   QuoteStruct,
@@ -394,14 +397,14 @@ export class Lens {
       }
     }
 
-    // The SDaiSwapRouter rejects recipient 0, so a quote without an account (Seer passes 0
-    // when no wallet is connected) can't be simulated. Its calldata isn't sendable either;
-    // callers rebuild it for the real recipient before signing.
-    const unsendableVaultQuote = simulatedAmountIn !== undefined
-      && isAddressEqual(recipient as Address, zeroAddress);
-    if (!unsendableVaultQuote) {
+    // A quote without an account (Seer passes recipient 0 when no wallet is connected) is a
+    // preview: callers rebuild it for the real recipient before signing. Simulate it from a
+    // placeholder sender, because tokens such as sDAI reject transfers from address(0). The
+    // SDaiSwapRouter rejects recipient 0 whoever sends, so its previews aren't simulated.
+    const isPreview = isAddressEqual(recipient as Address, zeroAddress);
+    if (!(isPreview && simulatedAmountIn !== undefined)) {
       await assertSwapExecutable(this.client, {
-        account: recipient as Address,
+        account: isPreview ? PREVIEW_SENDER : (recipient as Address),
         tokenIn,
         amountIn: simulatedAmountIn ?? result.amountIn,
         result,
