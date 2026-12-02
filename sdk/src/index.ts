@@ -26,6 +26,10 @@ export const LENS_QUOTER_ABI = [
   "function V4_ROUTER() view returns (address)",
   "function SWAPR_SWAP_ROUTER() view returns (address)",
   "function V4_QUOTER() view returns (address)",
+  // Custom errors from ILensQuoter.sol, so viem decodes reverts by name instead of a bare selector.
+  "error NoRoute()",
+  "error ZeroAmount()",
+  "error UnsupportedAMM()",
 ] as const;
 
 /** Per-chain LensQuoter, official DEX routers, and wrapped native. */
